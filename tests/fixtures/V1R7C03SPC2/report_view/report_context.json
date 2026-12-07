@@ -1,0 +1,92 @@
+{
+  "schema": "itpeasy.report_view_context.v1",
+  "description": "Minimal, real ReportView project/runtime context recovered from the vendor example. The encrypted .hmiproj itself is not committed; only the report template bytes and runtime rows needed to plan/score the widget are.",
+  "source": {
+    "project": "D:/Application/InoTouchPad/examples/report_realtimeData/report_realtimeData.hmiproj",
+    "project_sha256": "408f9b1f408058f7c5e9700f34c932efaedf98183819ff5101affcb255590c8c",
+    "runtime_db": "D:/Application/InoTouchPad/examples/report_realtimeData/runtime.db",
+    "runtime_db_sha256": "2824edd40ed2355ff3ff5c905fcc806fdfb670420b4bb32a232fee9679cae8c1",
+    "phase_doc": "docs/re/phase-27-report-view.md",
+    "redaction": "Vendor InoTouchPad example project, not customer data. The report template and runtime rows are copied byte-for-byte; the project name is not included."
+  },
+  "planner": {
+    "report_id": 1,
+    "geometry": {
+      "width": 800.0,
+      "height": 436.0
+    },
+    "geometry_source": "vendor ReportView row: pos (0,0), size 800x436"
+  },
+  "report_list": {
+    "folder_id": -1,
+    "stream_data": {
+      "file": "report_list_stream_data.bin",
+      "length": 802,
+      "sha256": "77168327359ae52812a39e1b2f7d25f017d1b4b6f46ecdc16d6f0095d496e44d",
+      "declared_uncompressed_length": 9807
+    },
+    "zlib_payload": {
+      "file": "report_list_stream_data.zlib",
+      "length": 798,
+      "sha256": "d4c1cf483844ef2c7a5bd7b3b024caa385d9ee3d5c4853d203769730320c6d75"
+    },
+    "uncompressed": {
+      "length": 9807,
+      "sha256": "e89cec980d43d91bc774f6a23608269cd962c833a2f286c4ba5d336506726b46"
+    }
+  },
+  "runtime_report_list": {
+    "stream_data": {
+      "file": "runtime_report_list_stream_data.bin",
+      "length": 798,
+      "sha256": "daaa5145c5685243aba5bb042b7338f81b4263e385017cd4542e6f1d9ff1140d",
+      "declared_uncompressed_length": 9807,
+      "uncompressed_length": 9807,
+      "uncompressed_sha256": "9ed691e1a59061306a2e46bcf8d4c6f87684b3cbdd7bc65c85d1108159bf9824"
+    }
+  },
+  "report_cells": {
+    "file": "report_cells.json",
+    "count": 31,
+    "report_id": 1,
+    "sha256": "d451791bce159596c6758a937fd3fa25ed575e8d14a15e2710fd8c82f1777171",
+    "length": 4538
+  },
+  "tags": {
+    "file": "tags.json",
+    "count": 41,
+    "source_table": "hmiproj.Tags",
+    "columns": [
+      "Id",
+      "Name",
+      "ConnectionId",
+      "DataType",
+      "Length",
+      "ArrayCount",
+      "Address",
+      "AcquisitionCycleId",
+      "AcquisitionMode",
+      "DataLogId",
+      "LoggingCycleId",
+      "LoggingAcquisitionMode",
+      "UpperLimit",
+      "UpperLimitAlarm",
+      "LowerLimit",
+      "LowerLimitAlarm",
+      "LinearScaling",
+      "UpperPLCScalingValue",
+      "LowerPLCScalingValue",
+      "UpperHMIScalingValue",
+      "LowerHMIScalingValue",
+      "StartValue",
+      "Retain",
+      "Driver",
+      "GroupId",
+      "Comment",
+      "SortId",
+      "IndexTagId"
+    ],
+    "sha256": "5f356f834e2c2a701f69f6f7922db6aaab0c86e630b35562ed9857e13d92f56a",
+    "length": 31983
+  }
+}

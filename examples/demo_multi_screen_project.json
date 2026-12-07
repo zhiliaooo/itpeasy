@@ -1,0 +1,490 @@
+{
+  "dsl_version": "1.1",
+  "project_name": "itpeasy_test1",
+  "theme": "industrial_light_blue",
+  "canvas": {
+    "width": 1024,
+    "height": 768
+  },
+  "start_screen": "main_monitor",
+  "screens": [
+    {
+      "screen_key": "main_monitor",
+      "screen_name": "主控监控",
+      "widgets": [
+        {
+          "type": "card",
+          "name": "HeaderBg",
+          "x": 0,
+          "y": 0,
+          "width": 1024,
+          "height": 56,
+          "variant": "header_bar"
+        },
+        {
+          "type": "text",
+          "name": "HeaderTitle",
+          "x": 16,
+          "y": 10,
+          "width": 440,
+          "height": 36,
+          "variant": "header_bar",
+          "text": "高速分切机 · 生产主监控",
+          "align": "left"
+        },
+        {
+          "type": "text",
+          "name": "StatusPill",
+          "x": 660,
+          "y": 14,
+          "width": 120,
+          "height": 28,
+          "variant": "badge_success",
+          "text": "运行中"
+        },
+        {
+          "type": "datetime",
+          "name": "HeaderClock",
+          "x": 804,
+          "y": 12,
+          "width": 204,
+          "height": 32,
+          "variant": "header_bar"
+        },
+        {
+          "type": "card",
+          "name": "TensionCard",
+          "x": 16,
+          "y": 72,
+          "width": 488,
+          "height": 280
+        },
+        {
+          "type": "text",
+          "name": "TensionCardTitle",
+          "x": 32,
+          "y": 86,
+          "width": 260,
+          "height": 28,
+          "variant": "title",
+          "text": "收放卷核心工艺参数",
+          "align": "left"
+        },
+        {
+          "type": "line",
+          "name": "TensionLine",
+          "x": 32,
+          "y": 120,
+          "x2": 488,
+          "y2": 120
+        },
+        {
+          "type": "text",
+          "name": "LblLineSpeed",
+          "x": 32,
+          "y": 140,
+          "width": 180,
+          "height": 36,
+          "text": "当前主机线速度 (m/min)",
+          "align": "left"
+        },
+        {
+          "type": "number_field",
+          "name": "ValLineSpeed",
+          "x": 320,
+          "y": 140,
+          "width": 160,
+          "height": 36,
+          "text": "185.50",
+          "decimals": 2,
+          "max_length": 8
+        },
+        {
+          "type": "text",
+          "name": "LblRewindTension",
+          "x": 32,
+          "y": 196,
+          "width": 180,
+          "height": 36,
+          "text": "收卷实际张力 (N)",
+          "align": "left"
+        },
+        {
+          "type": "number_field",
+          "name": "ValRewindTension",
+          "x": 320,
+          "y": 196,
+          "width": 160,
+          "height": 36,
+          "text": "120.0",
+          "decimals": 1,
+          "max_length": 7
+        },
+        {
+          "type": "progress_bar",
+          "name": "TensionLoadBar",
+          "x": 32,
+          "y": 268,
+          "width": 448,
+          "height": 32
+        },
+        {
+          "type": "card",
+          "name": "MachineStateCard",
+          "x": 520,
+          "y": 72,
+          "width": 488,
+          "height": 280
+        },
+        {
+          "type": "text",
+          "name": "StateCardTitle",
+          "x": 536,
+          "y": 86,
+          "width": 260,
+          "height": 28,
+          "variant": "title",
+          "text": "设备联锁状态",
+          "align": "left"
+        },
+        {
+          "type": "line",
+          "name": "StateLine",
+          "x": 536,
+          "y": 120,
+          "x2": 992,
+          "y2": 120
+        },
+        {
+          "type": "bit_indicator",
+          "name": "IndPowerOn",
+          "x": 544,
+          "y": 144,
+          "width": 48,
+          "height": 48
+        },
+        {
+          "type": "text",
+          "name": "LblPowerOn",
+          "x": 604,
+          "y": 152,
+          "width": 140,
+          "height": 32,
+          "text": "主电源就绪",
+          "align": "left"
+        },
+        {
+          "type": "bit_indicator",
+          "name": "IndBrake",
+          "x": 544,
+          "y": 212,
+          "width": 48,
+          "height": 48
+        },
+        {
+          "type": "text",
+          "name": "LblBrake",
+          "x": 604,
+          "y": 220,
+          "width": 140,
+          "height": 32,
+          "text": "安全制动释放",
+          "align": "left"
+        },
+        {
+          "type": "card",
+          "name": "NavFooterBg",
+          "x": 0,
+          "y": 700,
+          "width": 1024,
+          "height": 68,
+          "bg_color": "#FFFFFF",
+          "border_color": "#CFE0EC",
+          "border_width": 1,
+          "border_radius": 0
+        },
+        {
+          "type": "button",
+          "name": "Nav_Current_Main",
+          "x": 16,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "primary",
+          "text": "主控监控",
+          "navigate_to": "main_monitor"
+        },
+        {
+          "type": "button",
+          "name": "Nav_To_Params",
+          "x": 192,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "default",
+          "text": "参数设定",
+          "navigate_to": "param_setting"
+        },
+        {
+          "type": "button",
+          "name": "Nav_To_IoDiag",
+          "x": 368,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "default",
+          "text": "IO 与报警诊断",
+          "events": [
+            {
+              "trigger": "press",
+              "actions": [
+                {
+                  "type": "navigate",
+                  "target_screen": "io_diag"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "screen_key": "param_setting",
+      "screen_name": "参数设定",
+      "widgets": [
+        {
+          "type": "card",
+          "name": "ParamHeaderBg",
+          "x": 0,
+          "y": 0,
+          "width": 1024,
+          "height": 56,
+          "variant": "header_bar"
+        },
+        {
+          "type": "text",
+          "name": "ParamHeaderTitle",
+          "x": 16,
+          "y": 10,
+          "width": 440,
+          "height": 36,
+          "variant": "header_bar",
+          "text": "高速分切机 · 工艺参数设定",
+          "align": "left"
+        },
+        {
+          "type": "card",
+          "name": "ParamCard",
+          "x": 16,
+          "y": 72,
+          "width": 992,
+          "height": 320
+        },
+        {
+          "type": "text",
+          "name": "ParamCardTitle",
+          "x": 32,
+          "y": 86,
+          "width": 260,
+          "height": 28,
+          "variant": "title",
+          "text": "卷径与张力设定",
+          "align": "left"
+        },
+        {
+          "type": "text",
+          "name": "LblCoreDia",
+          "x": 32,
+          "y": 140,
+          "width": 200,
+          "height": 36,
+          "text": "初始卷芯直径 (mm)",
+          "align": "left"
+        },
+        {
+          "type": "number_field",
+          "name": "SetCoreDia",
+          "x": 260,
+          "y": 140,
+          "width": 160,
+          "height": 36,
+          "text": "76.20",
+          "decimals": 2,
+          "max_length": 8
+        },
+        {
+          "type": "text",
+          "name": "LblMaxTension",
+          "x": 32,
+          "y": 196,
+          "width": 200,
+          "height": 36,
+          "text": "最大允许张力 (N)",
+          "align": "left"
+        },
+        {
+          "type": "number_field",
+          "name": "SetMaxTension",
+          "x": 260,
+          "y": 196,
+          "width": 160,
+          "height": 36,
+          "text": "300.0",
+          "decimals": 1,
+          "max_length": 7
+        },
+        {
+          "type": "card",
+          "name": "ParamFooterBg",
+          "x": 0,
+          "y": 700,
+          "width": 1024,
+          "height": 68,
+          "bg_color": "#FFFFFF",
+          "border_color": "#CFE0EC",
+          "border_width": 1,
+          "border_radius": 0
+        },
+        {
+          "type": "button",
+          "name": "Nav_Back_Main",
+          "x": 16,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "default",
+          "text": "主控监控",
+          "navigate_to": "main_monitor"
+        },
+        {
+          "type": "button",
+          "name": "Nav_Current_Params",
+          "x": 192,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "primary",
+          "text": "参数设定",
+          "navigate_to": "param_setting"
+        },
+        {
+          "type": "button",
+          "name": "Nav_Param_To_Io",
+          "x": 368,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "default",
+          "text": "IO 与报警诊断",
+          "navigate_to": "io_diag"
+        }
+      ]
+    },
+    {
+      "screen_key": "io_diag",
+      "screen_name": "IO诊断",
+      "widgets": [
+        {
+          "type": "card",
+          "name": "DiagHeaderBg",
+          "x": 0,
+          "y": 0,
+          "width": 1024,
+          "height": 56,
+          "variant": "header_bar"
+        },
+        {
+          "type": "text",
+          "name": "DiagHeaderTitle",
+          "x": 16,
+          "y": 10,
+          "width": 440,
+          "height": 36,
+          "variant": "header_bar",
+          "text": "高速分切机 · IO 与报警诊断",
+          "align": "left"
+        },
+        {
+          "type": "card",
+          "name": "DiagCard",
+          "x": 16,
+          "y": 72,
+          "width": 992,
+          "height": 260
+        },
+        {
+          "type": "text",
+          "name": "DiagInfo",
+          "x": 32,
+          "y": 96,
+          "width": 420,
+          "height": 32,
+          "variant": "title",
+          "text": "PLC 通讯与急停回路监视",
+          "align": "left"
+        },
+        {
+          "type": "bit_indicator",
+          "name": "IndPlcLink",
+          "x": 32,
+          "y": 152,
+          "width": 48,
+          "height": 48
+        },
+        {
+          "type": "text",
+          "name": "LblPlcLink",
+          "x": 96,
+          "y": 160,
+          "width": 220,
+          "height": 32,
+          "text": "EtherCAT 总线在线",
+          "align": "left"
+        },
+        {
+          "type": "card",
+          "name": "DiagFooterBg",
+          "x": 0,
+          "y": 700,
+          "width": 1024,
+          "height": 68,
+          "bg_color": "#FFFFFF",
+          "border_color": "#CFE0EC",
+          "border_width": 1,
+          "border_radius": 0
+        },
+        {
+          "type": "bit_button",
+          "name": "BitNav_Main",
+          "x": 16,
+          "y": 712,
+          "width": 140,
+          "height": 44,
+          "navigate_to": "main_monitor"
+        },
+        {
+          "type": "button",
+          "name": "Nav_Diag_To_Params",
+          "x": 172,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "default",
+          "text": "参数设定",
+          "navigate_to": "param_setting"
+        },
+        {
+          "type": "button",
+          "name": "Nav_Current_Diag",
+          "x": 348,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "primary",
+          "text": "IO 与报警诊断",
+          "navigate_to": "io_diag"
+        }
+      ]
+    }
+  ]
+}

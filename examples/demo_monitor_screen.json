@@ -1,0 +1,235 @@
+{
+  "dsl_version": "1.0",
+  "project_name": "itpeasy_test1",
+  "theme": "industrial_light_blue",
+  "canvas": {
+    "width": 1024,
+    "height": 768
+  },
+  "widgets": [
+    {
+      "type": "card",
+      "name": "HeaderBg",
+      "x": 0,
+      "y": 0,
+      "width": 1024,
+      "height": 56,
+      "variant": "header_bar"
+    },
+    {
+      "type": "text",
+      "name": "HeaderTitle",
+      "x": 16,
+      "y": 10,
+      "width": 520,
+      "height": 36,
+      "variant": "header_bar",
+      "bg_color": "transparent",
+      "text": "汇川 ITP 智能产线主监控画面 (itpeasy Demo)",
+      "align": "left"
+    },
+    {
+      "type": "datetime",
+      "name": "SysClock",
+      "x": 810,
+      "y": 10,
+      "width": 196,
+      "height": 36,
+      "variant": "header_bar"
+    },
+    {
+      "type": "card",
+      "name": "CardTension",
+      "x": 20,
+      "y": 76,
+      "width": 482,
+      "height": 290,
+      "text": ""
+    },
+    {
+      "type": "text",
+      "name": "TitleTension",
+      "x": 38,
+      "y": 90,
+      "width": 260,
+      "height": 30,
+      "variant": "title",
+      "text": "收放卷张力控制参数",
+      "align": "left"
+    },
+    {
+      "type": "line",
+      "name": "SepTension",
+      "x": 38,
+      "y": 126,
+      "x2": 484,
+      "y2": 126
+    },
+    {
+      "type": "text",
+      "name": "LblUnwind",
+      "x": 38,
+      "y": 148,
+      "width": 160,
+      "height": 36,
+      "text": "放卷设定张力 (N)",
+      "align": "left"
+    },
+    {
+      "type": "number_field",
+      "name": "IO_UnwindTension",
+      "x": 220,
+      "y": 148,
+      "width": 160,
+      "height": 36,
+      "text": "00120.50",
+      "max_length": 8,
+      "decimals": 2
+    },
+    {
+      "type": "text",
+      "name": "LblRewind",
+      "x": 38,
+      "y": 202,
+      "width": 160,
+      "height": 36,
+      "text": "收卷设定张力 (N)",
+      "align": "left"
+    },
+    {
+      "type": "number_field",
+      "name": "IO_RewindTension",
+      "x": 220,
+      "y": 202,
+      "width": 160,
+      "height": 36,
+      "text": "00095.00",
+      "max_length": 8,
+      "decimals": 2
+    },
+    {
+      "type": "text",
+      "name": "LblSpeed",
+      "x": 38,
+      "y": 256,
+      "width": 160,
+      "height": 36,
+      "text": "当前主线速度 (m/min)",
+      "align": "left"
+    },
+    {
+      "type": "number_field",
+      "name": "IO_LineSpeed",
+      "x": 220,
+      "y": 256,
+      "width": 160,
+      "height": 36,
+      "variant": "kpi",
+      "text": "00180.00",
+      "max_length": 8,
+      "decimals": 2
+    },
+    {
+      "type": "progress_bar",
+      "name": "PB_LoadRate",
+      "x": 38,
+      "y": 312,
+      "width": 444,
+      "height": 32
+    },
+    {
+      "type": "card",
+      "name": "CardStatus",
+      "x": 522,
+      "y": 76,
+      "width": 482,
+      "height": 290,
+      "text": ""
+    },
+    {
+      "type": "text",
+      "name": "TitleStatus",
+      "x": 540,
+      "y": 90,
+      "width": 260,
+      "height": 30,
+      "variant": "title",
+      "text": "设备运行状态与快捷操作",
+      "align": "left"
+    },
+    {
+      "type": "line",
+      "name": "SepStatus",
+      "x": 540,
+      "y": 126,
+      "x2": 986,
+      "y2": 126
+    },
+    {
+      "type": "bit_indicator",
+      "name": "Ind_Run",
+      "x": 556,
+      "y": 152,
+      "width": 48,
+      "height": 48
+    },
+    {
+      "type": "text",
+      "name": "LblIndRun",
+      "x": 616,
+      "y": 160,
+      "width": 120,
+      "height": 32,
+      "text": "主驱运行",
+      "align": "left"
+    },
+    {
+      "type": "bit_indicator",
+      "name": "Ind_Alarm",
+      "x": 760,
+      "y": 152,
+      "width": 48,
+      "height": 48
+    },
+    {
+      "type": "text",
+      "name": "LblIndAlarm",
+      "x": 820,
+      "y": 160,
+      "width": 120,
+      "height": 32,
+      "text": "故障报警",
+      "align": "left"
+    },
+    {
+      "type": "button",
+      "name": "Btn_Start",
+      "x": 544,
+      "y": 240,
+      "width": 132,
+      "height": 48,
+      "variant": "success",
+      "text": "一键启动"
+    },
+    {
+      "type": "button",
+      "name": "Btn_Stop",
+      "x": 696,
+      "y": 240,
+      "width": 132,
+      "height": 48,
+      "variant": "danger",
+      "text": "正常停止"
+    },
+    {
+      "type": "button",
+      "name": "Btn_Reset",
+      "x": 848,
+      "y": 240,
+      "width": 132,
+      "height": 48,
+      "variant": "warning",
+      "text": "故障复位"
+    }
+  ]
+}

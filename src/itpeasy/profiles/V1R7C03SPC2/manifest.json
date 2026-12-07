@@ -1,0 +1,57 @@
+{
+  "version_id": "V1R7C03SPC2",
+  "family_patterns": [
+    "V1R7C03*"
+  ],
+  "status": "verified",
+  "qt_major": 4,
+  "qt_runtime_version": "4.8.6",
+  "clipboard_formats": {
+    "copy_info": "InoTouchPad/ScreenContents/copyInfo",
+    "project_name": "InoTouchPad/Screen/projectName",
+    "re_copy": "InoTouchPad/Screen/reCopy",
+    "screen_copy": "InoTouchPad/Screen/copy"
+  },
+  "xml_meta": {
+    "version": "V1R7C03SPC2",
+    "child_versions": {
+      "i18n": "0.0.1",
+      "tagNameI18n": "0.0.1",
+      "textEntryI18n": "0.0.1"
+    }
+  },
+  "framing": {
+    "header_size": 28,
+    "magic_prefix_hex": "fffffffc00000100700302050000000a",
+    "item_id_offset": 16,
+    "block1_offset": 28,
+    "tail_footer_size": 24
+  },
+  "window_hints": {
+    "process_names": [
+      "InoTouchPad.exe"
+    ],
+    "title_keywords": [
+      "InoTouchPad"
+    ],
+    "paste_shortcut": "Ctrl+V",
+    "undo_shortcut": "Ctrl+Z"
+  },
+  "supported_widgets": [
+    "text",
+    "card",
+    "rect",
+    "ellipse",
+    "line",
+    "button",
+    "bit_button",
+    "word_button",
+    "number_field",
+    "string_field",
+    "bit_indicator",
+    "word_indicator",
+    "datetime",
+    "progress_bar",
+    "bar"
+  ]
+}

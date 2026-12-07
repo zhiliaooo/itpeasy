@@ -1,0 +1,46 @@
+Found 5 clipboard formats (dir: D:\workspace\hmieasy\itpeasy\dumps\phase_c_1c_screen_with_template)
+
+[1] ID=49161 (0xC009) | custom | name='DataObject' | size=4 bytes
+    0000: 44 0D 13 00                                      |D...|
+    -> saved: 01_0xC009_DataObject.bin
+
+[2] ID=50090 (0xC3AA) | custom | name='InoTouchPad/ScreenContents/copyInfo' | size=1249 bytes
+    0000: 00 00 00 0E 00 00 00 24 00 63 00 6F 00 70 00 79  |.......$.c.o.p.y|
+    0010: 00 44 00 65 00 76 00 54 00 61 00 67 00 73 00 4D  |.D.e.v.T.a.g.s.M|
+    0020: 00 61 00 70 00 70 00 69 00 6E 00 67 00 00 00 0C  |.a.p.p.i.n.g....|
+    0030: 00 00 00 00 04 00 00 00 00 00 00 00 14 00 73 00  |..............s.|
+    0040: 63 00 72 00 65 00 65 00 6E 00 49 00 31 00 38 00  |c.r.e.e.n.I.1.8.|
+    0050: 6E 00 00 00 0C 00 00 00 00 1A 3C 73 63 72 65 65  |n.........<scree|
+    0060: 6E 49 31 38 6E 20 56 65 72 3D 22 30 2E 30 2E 31  |nI18n Ver="0.0.1|
+    0070: 22 2F 3E 0A 00 00 00 24 00 74 00 65 00 6D 00 70  |"/>....$.t.e.m.p|
+    ... (1249 bytes total)
+    -> saved: 02_0xC3AA_InoTouchPad_ScreenContents_copyInfo.bin
+
+[3] ID=50636 (0xC5CC) | custom | name='InoTouchPad/ScreenContents/copy' | size=10353 bytes
+    0000: FF FF FF FC 00 00 01 00 70 03 02 05 00 00 00 0A  |........p.......|
+    0010: 00 00 03 83 00 00 00 02 00 00 00 05 00 00 00 04  |................|
+    0020: 00 31 00 38 00 00 00 06 00 39 00 34 00 30 00 00  |.1.8.....9.4.0..|
+    0030: 00 12 00 70 00 72 00 65 00 73 00 73 00 65 00 64  |...p.r.e.s.s.e.d|
+    0040: 00 28 00 29 00 00 00 1C 00 41 00 63 00 74 00 69  |.(.).....A.c.t.i|
+    0050: 00 76 00 61 00 74 00 65 00 53 00 63 00 72 00 65  |.v.a.t.e.S.c.r.e|
+    0060: 00 65 00 6E 00 00 00 16 00 28 5D E5 82 7A 53 C2  |.e.n.....(]..zS.|
+    0070: 65 70 00 23 00 31 00 32 00 25 00 32 00 29 00 00  |ep.#.1.2.%.2.)..|
+    ... (10353 bytes total)
+    -> saved: 03_0xC5CC_InoTouchPad_ScreenContents_copy.bin
+
+[4] ID=49930 (0xC30A) | custom | name='InoTouchPad/ScreenTree/copy' | size=20 bytes
+    0000: 00 00 00 12 00 00 00 08 7C FB 7E DF 8B CA 65 AD  |........|.~...e.|
+    0010: FF FF FF FF                                      |....|
+    -> saved: 04_0xC30A_InoTouchPad_ScreenTree_copy.bin
+
+[5] ID=49171 (0xC013) | custom | name='Ole Private Data' | size=184 bytes
+    0000: 00 00 00 00 B8 00 00 00 01 00 00 00 03 00 00 00  |................|
+    0010: 00 00 00 00 00 00 00 00 AA C3 73 01 00 00 00 00  |..........s.....|
+    0020: 01 00 00 00 FF FF FF FF 01 00 00 00 01 00 00 00  |................|
+    0030: 00 00 00 00 00 00 00 00 CC C5 73 01 00 00 00 00  |..........s.....|
+    0040: 01 00 00 00 FF FF FF FF 01 00 00 00 01 00 00 00  |................|
+    0050: 00 00 00 00 00 00 00 00 0A C3 73 01 00 00 00 00  |..........s.....|
+    0060: 01 00 00 00 FF FF FF FF 01 00 00 00 01 00 00 00  |................|
+    0070: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+    ... (184 bytes total)
+    -> saved: 05_0xC013_Ole_Private_Data.bin

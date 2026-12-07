@@ -1,0 +1,14 @@
+include LICENSE
+include README.md
+include CHANGELOG.md
+recursive-include skills *.md
+recursive-include src/itpeasy/profiles *.json
+recursive-include src/itpeasy/assets *
+global-exclude *.pyc __pycache__
+prune dumps
+prune itpeasy_test1
+prune docs/re
+prune docs/handoff
+prune tools/acceptance
+prune tools/recon
+exclude docs/RELEASE_STRATEGY.md
