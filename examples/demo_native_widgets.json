@@ -1,0 +1,72 @@
+{
+  "dsl_version": "1.0",
+  "project_name": "itpeasy_native_demo",
+  "canvas": {
+    "width": 1024,
+    "height": 768
+  },
+  "widgets": [
+    {
+      "type": "rect",
+      "name": "PanelBg",
+      "x": 16,
+      "y": 72,
+      "width": 992,
+      "height": 680
+    },
+    {
+      "type": "text",
+      "name": "PanelTitle",
+      "x": 32,
+      "y": 84,
+      "width": 420,
+      "height": 32,
+      "text": "原生模板控件示例（44 类中的 5 个）"
+    },
+    {
+      "type": "gauge",
+      "name": "TensionGauge",
+      "x": 48,
+      "y": 128,
+      "width": 220,
+      "height": 220,
+      "tag_id": 1,
+      "extra": {
+        "maxWidth": 120.0,
+        "highWarning": 80.0
+      }
+    },
+    {
+      "type": "trend_view",
+      "name": "TensionTrend",
+      "x": 300,
+      "y": 128,
+      "width": 420,
+      "height": 220
+    },
+    {
+      "type": "led_light",
+      "name": "RunLamp",
+      "x": 760,
+      "y": 140,
+      "width": 80,
+      "height": 80
+    },
+    {
+      "type": "knob",
+      "name": "SpeedKnob",
+      "x": 48,
+      "y": 384,
+      "width": 160,
+      "height": 160
+    },
+    {
+      "type": "table",
+      "name": "RecipeTable",
+      "x": 300,
+      "y": 384,
+      "width": 640,
+      "height": 320
+    }
+  ]
+}

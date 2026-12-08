@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "itpeasy"
+version = "0.7.3"
+description = "AI-first MCP server, Skill, offline .hmiproj backend, and Windows Desktop Bridge for Inovance InoTouchPad (ITP)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+ocr = ["pillow>=10.0.0", "winocr>=0.0.1", "uiautomation>=2.0.18"]
+dev = ["pytest>=8.0.0", "ruff>=0.6.0", "build>=1.2.0"]
+
+[project.scripts]
+itpeasy = "itpeasy.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+itpeasy = [
+    "profiles/**/*.json",
+    "assets/skills/**/*",
+    "assets/uiaccess/*",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "dsl: pure DSL, action-codec, datastream, profile, and architecture tests",
+    "file: .hmiproj file backend tests (export, rebuild, fidelity, split guards)",
+    "clipboard: Qt clipboard payload and bridge screen-kind tests",
+    "transport: CLI, bridge, MCP, importers, runtime, and acceptance-harness tests",
+    "slow: long-running modules; deselect with -m \"not slow\"",
+]

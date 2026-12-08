@@ -1,0 +1,365 @@
+{
+  "name": "itpeasy_test_ardot_bundle",
+  "batch_read": [
+    { "_meta": { "version": "1.0", "fileId": "751589067555911" } },
+    {
+      "id": "2:1",
+      "type": "INSTANCE",
+      "name": "主框架组件 · 1024×768",
+      "layout": "vertical",
+      "x": -2192,
+      "y": -384,
+      "width": 1024,
+      "height": 768,
+      "fills": [
+        { "type": "SOLID", "color": { "r": 0.9137254953, "g": 0.9294117689, "b": 0.9529411792 }, "opacity": 1, "visible": true }
+      ],
+      "children": [
+        {
+          "id": "2:1;3:526",
+          "type": "FRAME",
+          "name": "顶栏",
+          "layout": "horizontal",
+          "x": "auto",
+          "y": "auto",
+          "width": "fill_container",
+          "height": 66,
+          "fills": [
+            { "type": "SOLID", "color": { "r": 0.0588235296, "g": 0.4156862795, "b": 0.5019608140 }, "opacity": 1, "visible": true }
+          ],
+          "children": [
+            {
+              "id": "2:1;3:584",
+              "type": "TEXT",
+              "name": "厂牌",
+              "x": "auto",
+              "y": "auto",
+              "width": "hug_contents",
+              "height": "hug_contents",
+              "characters": "智能分切系统",
+              "fontSize": 18,
+              "fontName": { "family": "Noto Sans SC", "style": "SemiBold" },
+              "fills": [{ "type": "SOLID", "color": { "r": 1, "g": 1, "b": 1 }, "visible": true }],
+              "textAlignHorizontal": "LEFT"
+            },
+            {
+              "id": "2:1;3:531",
+              "type": "FRAME",
+              "name": "页名",
+              "x": 417,
+              "y": 13,
+              "width": 190,
+              "height": 40,
+              "children": [
+                {
+                  "id": "2:1;3:555",
+                  "type": "TEXT",
+                  "name": "页名文字",
+                  "x": "auto",
+                  "y": "auto",
+                  "width": 120,
+                  "height": 34,
+                  "characters": "生产监控",
+                  "fontSize": 22,
+                  "fontName": { "family": "Noto Sans SC", "style": "Bold" },
+                  "fills": [{ "type": "SOLID", "color": { "r": 1, "g": 1, "b": 1 }, "visible": true }],
+                  "textAlignHorizontal": "CENTER"
+                }
+              ]
+            },
+            {
+              "id": "2:1;3:582",
+              "type": "VECTOR",
+              "name": "分隔线",
+              "x": 860,
+              "y": 18,
+              "width": 0,
+              "height": 28,
+              "strokes": [{ "type": "SOLID", "color": { "r": 0.5, "g": 0.8, "b": 0.9 }, "visible": true }]
+            }
+          ]
+        },
+        {
+          "id": "2:1;3:528",
+          "type": "FRAME",
+          "name": "内容区",
+          "x": "auto",
+          "y": "auto",
+          "width": "fill_container",
+          "height": 622,
+          "fills": [
+            { "type": "SOLID", "color": { "r": 0.9137254953, "g": 0.9294117689, "b": 0.9529411792 }, "visible": true }
+          ],
+          "children": [
+            {
+              "id": "2:1;3:542",
+              "type": "FRAME",
+              "name": "内容区占位",
+              "x": 12,
+              "y": 18,
+              "width": 1000,
+              "height": 526,
+              "strokes": [{ "type": "SOLID", "color": { "r": 0.72, "g": 0.77, "b": 0.83 }, "visible": true }],
+              "children": [
+                {
+                  "id": "2:1;3:570",
+                  "type": "TEXT",
+                  "name": "占位标题",
+                  "x": 420,
+                  "y": 240,
+                  "width": 160,
+                  "height": 24,
+                  "characters": "模板占位标题",
+                  "fontSize": 14,
+                  "fills": [{ "type": "SOLID", "color": { "r": 0.4, "g": 0.4, "b": 0.4 }, "visible": true }]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "2:1;3:529",
+          "type": "FRAME",
+          "name": "底部公用导航",
+          "x": "auto",
+          "y": "auto",
+          "width": "fill_container",
+          "height": 80,
+          "fills": [{ "type": "SOLID", "color": { "r": 1, "g": 1, "b": 1 }, "visible": true }],
+          "strokes": [{ "type": "SOLID", "color": { "r": 0.86, "g": 0.89, "b": 0.91 }, "visible": true }],
+          "children": [
+            {
+              "id": "2:1;3:543",
+              "type": "FRAME",
+              "name": "页签-生产监控",
+              "cornerRadius": 6,
+              "x": "auto",
+              "y": "auto",
+              "width": 120,
+              "height": 64,
+              "fills": [{ "type": "SOLID", "color": { "r": 0.0588235296, "g": 0.4156862795, "b": 0.5019608140 }, "visible": true }],
+              "children": [
+                {
+                  "id": "2:1;3:572",
+                  "type": "TEXT",
+                  "name": "页签名",
+                  "x": "auto",
+                  "y": "auto",
+                  "width": 100,
+                  "height": 20,
+                  "characters": "生产监控",
+                  "fontSize": 13,
+                  "fills": [{ "type": "SOLID", "color": { "r": 1, "g": 1, "b": 1 }, "visible": true }],
+                  "textAlignHorizontal": "CENTER"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "2:88",
+      "type": "FRAME",
+      "name": "数据条 · 关键数据",
+      "x": -2192,
+      "y": -318,
+      "width": 1024,
+      "height": 60,
+      "fills": [{ "type": "SOLID", "color": { "r": 0.949, "g": 0.788, "b": 0.298 }, "visible": true }],
+      "children": [
+        {
+          "id": "2:89",
+          "type": "TEXT",
+          "name": "卷径指标",
+          "x": 20,
+          "y": 16,
+          "width": 180,
+          "height": 28,
+          "characters": "放卷直径 620 mm",
+          "fontSize": 14,
+          "fills": [{ "type": "SOLID", "color": { "r": 0.1, "g": 0.1, "b": 0.1 }, "visible": true }]
+        }
+      ]
+    },
+    {
+      "id": "2:2",
+      "type": "FRAME",
+      "name": "内容区",
+      "x": -2192,
+      "y": -258,
+      "width": 1024,
+      "height": 562,
+      "fills": [{ "type": "SOLID", "color": { "r": 0.9137254953, "g": 0.9294117689, "b": 0.9529411792 }, "visible": true }],
+      "children": [
+        {
+          "id": "2:77",
+          "type": "FRAME",
+          "name": "卡片-设定",
+          "cornerRadius": 10,
+          "x": 16,
+          "y": 16,
+          "width": 320,
+          "height": 220,
+          "fills": [{ "type": "SOLID", "color": { "r": 1, "g": 1, "b": 1 }, "visible": true }],
+          "strokes": [{ "type": "SOLID", "color": { "r": 0.84, "g": 0.87, "b": 0.91 }, "visible": true }],
+          "children": [
+            {
+              "id": "2:78",
+              "type": "TEXT",
+              "name": "速度标题",
+              "x": 20,
+              "y": 20,
+              "width": 180,
+              "height": 26,
+              "characters": "线速度设定 (m/min)",
+              "fontSize": 14,
+              "fills": [{ "type": "SOLID", "color": { "r": 0.1, "g": 0.15, "b": 0.2 }, "visible": true }]
+            },
+            {
+              "id": "2:79",
+              "type": "FRAME",
+              "name": "输入框-线速度 [hmi:number_field]",
+              "cornerRadius": 6,
+              "x": 20,
+              "y": 64,
+              "width": 160,
+              "height": 42,
+              "fills": [{ "type": "SOLID", "color": { "r": 0.97, "g": 0.99, "b": 1 }, "visible": true }],
+              "strokes": [{ "type": "SOLID", "color": { "r": 0.77, "g": 0.84, "b": 0.89 }, "visible": true }],
+              "children": [
+                {
+                  "id": "2:80",
+                  "type": "TEXT",
+                  "name": "数值",
+                  "x": 10,
+                  "y": 8,
+                  "width": 140,
+                  "height": 26,
+                  "characters": "320.5",
+                  "fontSize": 15,
+                  "fills": [{ "type": "SOLID", "color": { "r": 0.08, "g": 0.14, "b": 0.18 }, "visible": true }],
+                  "textAlignHorizontal": "RIGHT"
+                }
+              ]
+            },
+            {
+              "id": "2:82",
+              "type": "RECTANGLE",
+              "name": "按钮-一键使能",
+              "cornerRadius": 6,
+              "x": 20,
+              "y": 140,
+              "width": 240,
+              "height": 44,
+              "fills": [{ "type": "SOLID", "color": { "r": 0.067, "g": 0.396, "b": 0.471 }, "visible": true }],
+              "strokes": [{ "type": "SOLID", "color": { "r": 0.055, "g": 0.325, "b": 0.388 }, "visible": true }]
+            },
+            {
+              "id": "2:83",
+              "type": "TEXT",
+              "name": "按钮文字-一键使能",
+              "x": 20,
+              "y": 150,
+              "width": 240,
+              "height": 24,
+              "characters": "一键使能",
+              "fontSize": 14,
+              "fills": [{ "type": "SOLID", "color": { "r": 1, "g": 1, "b": 1 }, "visible": true }],
+              "textAlignHorizontal": "CENTER"
+            },
+            {
+              "id": "2:84",
+              "type": "ELLIPSE",
+              "name": "指示点",
+              "x": 280,
+              "y": 24,
+              "width": 16,
+              "height": 16,
+              "fills": [{ "type": "SOLID", "color": { "r": 0.13, "g": 0.65, "b": 0.36 }, "visible": true }]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "capture_layout": [
+    {
+      "id": "2:1",
+      "bounds": { "x": -2192, "y": -384, "width": 1024, "height": 768 },
+      "children": [
+        {
+          "id": "2:1;3:526",
+          "bounds": { "x": -2192, "y": -384, "width": 1024, "height": 66 },
+          "children": [
+            { "id": "2:1;3:584", "bounds": { "x": -2172, "y": -372, "width": 140, "height": 28 } },
+            {
+              "id": "2:1;3:531",
+              "bounds": { "x": -1775, "y": -371, "width": 190, "height": 40 },
+              "children": [
+                { "id": "2:1;3:555", "bounds": { "x": -1740, "y": -368, "width": 120, "height": 34 } }
+              ]
+            },
+            { "id": "2:1;3:582", "bounds": { "x": -1332, "y": -366, "width": 0, "height": 28 } }
+          ]
+        },
+        {
+          "id": "2:1;3:528",
+          "bounds": { "x": -2192, "y": -318, "width": 1024, "height": 622 },
+          "children": [
+            {
+              "id": "2:1;3:542",
+              "bounds": { "x": -2180, "y": -300, "width": 1000, "height": 526 },
+              "children": [
+                { "id": "2:1;3:570", "bounds": { "x": -1772, "y": -60, "width": 160, "height": 24 } }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "2:1;3:529",
+          "bounds": { "x": -2192, "y": 304, "width": 1024, "height": 80 },
+          "children": [
+            {
+              "id": "2:1;3:543",
+              "bounds": { "x": -2180, "y": 312, "width": 120, "height": 64 },
+              "children": [
+                { "id": "2:1;3:572", "bounds": { "x": -2170, "y": 334, "width": 100, "height": 20 } }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "2:88",
+      "bounds": { "x": -2192, "y": -318, "width": 1024, "height": 60 },
+      "children": [
+        { "id": "2:89", "bounds": { "x": -2172, "y": -302, "width": 180, "height": 28 } }
+      ]
+    },
+    {
+      "id": "2:2",
+      "bounds": { "x": -2192, "y": -258, "width": 1024, "height": 562 },
+      "children": [
+        {
+          "id": "2:77",
+          "bounds": { "x": -2176, "y": -242, "width": 320, "height": 220 },
+          "children": [
+            { "id": "2:78", "bounds": { "x": -2156, "y": -222, "width": 180, "height": 26 } },
+            {
+              "id": "2:79",
+              "bounds": { "x": -2156, "y": -178, "width": 160, "height": 42 },
+              "children": [
+                { "id": "2:80", "bounds": { "x": -2146, "y": -170, "width": 140, "height": 26 } }
+              ]
+            },
+            { "id": "2:82", "bounds": { "x": -2156, "y": -102, "width": 240, "height": 44 } },
+            { "id": "2:83", "bounds": { "x": -2156, "y": -92, "width": 240, "height": 24 } },
+            { "id": "2:84", "bounds": { "x": -1896, "y": -218, "width": 16, "height": 16 } }
+          ]
+        }
+      ]
+    }
+  ]
+}

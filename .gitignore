@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+venv/
+
+# Local ad-hoc clipboard dumps (keep sanitized fixtures under tests/fixtures/)
+dumps/
+
+# Temporary ITP backups/artifacts
+*.bak_copy
+
+# Regenerable recon inventory (83 MB of raw strings; see docs/re/README.md)
+docs/re/inventory_*.json
+
+# Local ITP projects (not part of the tool source tree)
+/itpeasy_test1/

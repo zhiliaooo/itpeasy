@@ -1,0 +1,197 @@
+{
+  "version_id": "V1R7C03SPC2",
+  "widgets": {
+    "text": {
+      "class_name": "TextField",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "top_left_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": true,
+      "supports_font": true,
+      "supports_fill_color": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QLabel, QWidget",
+      "default_size": [120, 36]
+    },
+    "card": {
+      "class_name": "RectItem",
+      "animation_section": "ShapeItemAnimation",
+      "geometry_mode": "top_left_rect",
+      "has_auto_resize": false,
+      "has_operation_record": false,
+      "supports_text": false,
+      "supports_shape_colors": true,
+      "supports_stylesheet": false,
+      "default_size": [280, 160]
+    },
+    "rect": {
+      "class_name": "RectItem",
+      "animation_section": "ShapeItemAnimation",
+      "geometry_mode": "top_left_rect",
+      "has_auto_resize": false,
+      "has_operation_record": false,
+      "supports_text": false,
+      "supports_shape_colors": true,
+      "supports_stylesheet": false,
+      "default_size": [160, 100]
+    },
+    "ellipse": {
+      "class_name": "EllipseItem",
+      "animation_section": "ShapeItemAnimation",
+      "geometry_mode": "top_left_rect",
+      "has_auto_resize": false,
+      "has_operation_record": false,
+      "supports_text": false,
+      "supports_shape_colors": true,
+      "supports_stylesheet": false,
+      "default_size": [100, 100]
+    },
+    "line": {
+      "class_name": "Line",
+      "animation_section": "ShapeItemAnimation",
+      "geometry_mode": "line",
+      "has_auto_resize": true,
+      "has_operation_record": false,
+      "supports_text": false,
+      "supports_line_color": true,
+      "supports_stylesheet": false,
+      "default_size": [200, 2]
+    },
+    "button": {
+      "class_name": "Button",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "centered_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": true,
+      "supports_font": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QPushButton, QWidget",
+      "default_size": [120, 44]
+    },
+    "bit_button": {
+      "class_name": "BitButton",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "centered_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_font": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QPushButton, QWidget",
+      "fill_style": 1,
+      "status_data_b64": "AAAABQAAAAEAcAMCBQAAAAIAAAACADD//////////wAAAAYATwBGAEYAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPoAAAAAgAx//////////8AAAAEAE8ATgAAAAAABAH//wAAAAAAAAAAAf//7Ozp6djYAAAAAAAAA+g=",
+      "default_size": [64, 48]
+    },
+    "word_button": {
+      "class_name": "WordButton",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "centered_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_font": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QPushButton, QWidget",
+      "fill_style": 1,
+      "status_data_b64": "AAAABQAAAAEAcAMCBQAAAAT///////////////8AAAACADAAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPoAAAAAgAw//////////8AAAACADAAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPoAAAAAgAx//////////8AAAACADEAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPoAAAAAgAy//////////8AAAACADIAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPo",
+      "default_size": [108, 44]
+    },
+    "number_field": {
+      "class_name": "NumberIOField",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "top_left_geometry",
+      "has_auto_resize": false,
+      "has_operation_record": true,
+      "supports_text": true,
+      "supports_font": true,
+      "supports_tag_id": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QSSLineEdit",
+      "default_text": "00000.00",
+      "default_size": [140, 36]
+    },
+    "string_field": {
+      "class_name": "StringIOField",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "top_left_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": true,
+      "supports_font": true,
+      "supports_tag_id": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QSSLineEdit",
+      "default_text": "--------",
+      "default_size": [180, 36]
+    },
+    "bit_indicator": {
+      "class_name": "BitIndicator",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "centered_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_stylesheet": false,
+      "fill_style": 1,
+      "status_data_b64": "AAAABQAAAAEAcAMCBQAAAAIAAAACADD//////////wAAAAYATwBGAEYAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPoAAAAAgAx//////////8AAAAEAE8ATgAAAAAABAH//wAAAAAAAAAAAf//7Ozp6djYAAAAAAAAA+g=",
+      "default_size": [48, 48]
+    },
+    "word_indicator": {
+      "class_name": "WordIndicator",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "centered_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_stylesheet": false,
+      "fill_style": 1,
+      "status_data_b64": "AAAABQAAAAEAcAMCBQAAAAH///////////////8AAAACADAAAAAAAAQB//8AAAAAAAAAAAH//+zs6enY2AAAAAAAAAPo",
+      "default_size": [48, 48]
+    },
+    "datetime": {
+      "class_name": "DateTimeField",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "top_left_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_font": true,
+      "supports_tag_id": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QSSLineEdit",
+      "extra_props": [
+        {"key": "editMode", "qtype": 2, "value": 1}
+      ],
+      "default_size": [196, 36]
+    },
+    "progress_bar": {
+      "class_name": "ProgressBarItem",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "top_left_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_font": true,
+      "supports_tag_id": true,
+      "supports_stylesheet": true,
+      "qss_selector": "QProgressBar",
+      "default_size": [200, 36]
+    },
+    "bar": {
+      "class_name": "Bar",
+      "animation_section": "WidgetItemAnimation",
+      "geometry_mode": "top_left_geometry",
+      "has_auto_resize": true,
+      "has_operation_record": true,
+      "supports_text": false,
+      "supports_tag_id": true,
+      "supports_stylesheet": false,
+      "extra_props": [
+        {"key": "isHorizonal", "qtype": 1, "value": false}
+      ],
+      "default_size": [80, 180]
+    }
+  }
+}
