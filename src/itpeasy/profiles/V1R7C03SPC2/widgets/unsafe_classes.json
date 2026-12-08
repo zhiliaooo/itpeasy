@@ -1,0 +1,77 @@
+{
+  "version_id": "V1R7C03SPC2",
+  "source": "docs/re/phase-17-widget-safety-matrix.md",
+  "date": "2026-12-01",
+  "protocol": "clean single-instance matrix (fresh donor copy per class, window-title match plus crashes/*.dmp delta) and clipboard auto_paste control",
+  "context_dependent": true,
+  "note": "These widget classes crash InoTouchPad when instantiated in a project that lacks their runtime context (alarm query, recipe/report data, embedded screen, IoT WiFi configuration, ...). The crashes reproduce through both the Screen.Data DB-row path and the clipboard paste path, so they are ITP-side class/context defects rather than bridge or byte-encoding defects. Avoid emitting them into generated screens unless the target project supplies the required context objects.",
+  "classes": [
+    "AlarmQueryView",
+    "ArrayTableView",
+    "DataBaseView",
+    "DataView",
+    "EmbedScreenView",
+    "FileBrowserView",
+    "GroupDataView",
+    "IoMonitorView",
+    "OperationRecordView",
+    "RecipeView",
+    "SetIotWiFiIp",
+    "TagMonitorView",
+    "UserView"
+  ],
+  "evidence": {
+    "AlarmQueryView": {
+      "db_matrix": "phase-16 t7 identity crash; phase-17 donor row tested via clipboard only",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "ArrayTableView": {
+      "db_matrix": "phase-16 t21 identity crash; phase-17 smoke re-confirmed (crash, dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "SetIotWiFiIp": {
+      "db_matrix": "phase-16 t14 identity crash; phase-17 donor row tested via clipboard only",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "DataBaseView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "DataView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "EmbedScreenView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "FileBrowserView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "GroupDataView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "IoMonitorView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "OperationRecordView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "RecipeView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "TagMonitorView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    },
+    "UserView": {
+      "db_matrix": "phase-17 run 1 crash; run 2 replay crash (both dump +1)",
+      "phase17_clipboard": "crash, dump +1, paste executed via auto_paste"
+    }
+  }
+}

@@ -1,0 +1,274 @@
+{
+  "dsl_version": "1.1",
+  "project_name": "itpeasy_test1",
+  "theme": "industrial_light_blue",
+  "canvas": {
+    "width": 1024,
+    "height": 768
+  },
+  "start_screen": "main_monitor",
+  "templates": [
+    {
+      "screen_key": "main_chrome",
+      "screen_name": "公共框架模板",
+      "widgets": [
+        {
+          "type": "card",
+          "name": "TplHeaderBg",
+          "x": 0,
+          "y": 0,
+          "width": 1024,
+          "height": 56,
+          "variant": "header_bar"
+        },
+        {
+          "type": "text",
+          "name": "TplHeaderTitle",
+          "x": 16,
+          "y": 10,
+          "width": 440,
+          "height": 36,
+          "variant": "header_bar",
+          "text": "高速分切机 · 智能控制系统",
+          "align": "left"
+        },
+        {
+          "type": "text",
+          "name": "TplRunPill",
+          "x": 660,
+          "y": 14,
+          "width": 120,
+          "height": 28,
+          "variant": "badge_success",
+          "text": "自动就绪"
+        },
+        {
+          "type": "datetime",
+          "name": "TplClock",
+          "x": 804,
+          "y": 12,
+          "width": 204,
+          "height": 32,
+          "variant": "header_bar"
+        },
+        {
+          "type": "card",
+          "name": "TplFooterBg",
+          "x": 0,
+          "y": 700,
+          "width": 1024,
+          "height": 68,
+          "bg_color": "#FFFFFF",
+          "border_color": "#CFE0EC",
+          "border_width": 1,
+          "border_radius": 0
+        },
+        {
+          "type": "button",
+          "name": "TplNavMain",
+          "x": 16,
+          "y": 712,
+          "width": 150,
+          "height": 44,
+          "variant": "primary",
+          "text": "生产监控",
+          "navigate_to": "main_monitor"
+        },
+        {
+          "type": "button",
+          "name": "TplNavParams",
+          "x": 182,
+          "y": 712,
+          "width": 150,
+          "height": 44,
+          "variant": "default",
+          "text": "工艺设定",
+          "navigate_to": "param_setting"
+        },
+        {
+          "type": "button",
+          "name": "TplNavBack",
+          "x": 348,
+          "y": 712,
+          "width": 130,
+          "height": 44,
+          "variant": "default",
+          "text": "返回上页",
+          "navigate_back": true
+        },
+        {
+          "type": "button",
+          "name": "TplOpenConfirm",
+          "x": 848,
+          "y": 712,
+          "width": 160,
+          "height": 44,
+          "variant": "warning",
+          "text": "清零确认弹窗",
+          "open_popup": "confirm_reset"
+        }
+      ]
+    }
+  ],
+  "popups": [
+    {
+      "screen_key": "confirm_reset",
+      "screen_name": "清零确认弹窗",
+      "title_enabled": true,
+      "canvas": {
+        "width": 480,
+        "height": 260
+      },
+      "widgets": [
+        {
+          "type": "card",
+          "name": "PopCard",
+          "x": 12,
+          "y": 12,
+          "width": 456,
+          "height": 236
+        },
+        {
+          "type": "text",
+          "name": "PopTitle",
+          "x": 28,
+          "y": 28,
+          "width": 380,
+          "height": 32,
+          "variant": "title",
+          "text": "确认清零累计米数？",
+          "align": "left"
+        },
+        {
+          "type": "text",
+          "name": "PopDesc",
+          "x": 28,
+          "y": 76,
+          "width": 420,
+          "height": 56,
+          "variant": "subtitle",
+          "text": "此操作将复位当前班次收卷长度统计，请确认设备处于停机状态。",
+          "align": "left"
+        },
+        {
+          "type": "button",
+          "name": "PopBtnCancel",
+          "x": 168,
+          "y": 182,
+          "width": 132,
+          "height": 44,
+          "variant": "default",
+          "text": "取消关闭",
+          "close_popup": "self"
+        },
+        {
+          "type": "button",
+          "name": "PopBtnCloseAll",
+          "x": 316,
+          "y": 182,
+          "width": 132,
+          "height": 44,
+          "variant": "danger",
+          "text": "确认并关闭",
+          "close_all_popups": true
+        }
+      ]
+    }
+  ],
+  "screens": [
+    {
+      "screen_key": "main_monitor",
+      "screen_name": "模板主监控",
+      "templates": ["main_chrome"],
+      "widgets": [
+        {
+          "type": "card",
+          "name": "BizCardMain",
+          "x": 16,
+          "y": 72,
+          "width": 992,
+          "height": 300
+        },
+        {
+          "type": "text",
+          "name": "BizTitleMain",
+          "x": 32,
+          "y": 88,
+          "width": 320,
+          "height": 28,
+          "variant": "title",
+          "text": "产线实时运行监视（已挂载公共模板）",
+          "align": "left"
+        },
+        {
+          "type": "text",
+          "name": "LblSpeed",
+          "x": 32,
+          "y": 144,
+          "width": 180,
+          "height": 36,
+          "text": "主机线速度 (m/min)",
+          "align": "left"
+        },
+        {
+          "type": "number_field",
+          "name": "ValSpeed",
+          "x": 240,
+          "y": 144,
+          "width": 160,
+          "height": 36,
+          "text": "160.00",
+          "decimals": 2,
+          "max_length": 8
+        }
+      ]
+    },
+    {
+      "screen_key": "param_setting",
+      "screen_name": "模板工艺设定",
+      "templates": ["main_chrome"],
+      "widgets": [
+        {
+          "type": "card",
+          "name": "BizCardParam",
+          "x": 16,
+          "y": 72,
+          "width": 992,
+          "height": 300
+        },
+        {
+          "type": "text",
+          "name": "BizTitleParam",
+          "x": 32,
+          "y": 88,
+          "width": 320,
+          "height": 28,
+          "variant": "title",
+          "text": "卷径与张力设定（已挂载公共模板）",
+          "align": "left"
+        },
+        {
+          "type": "text",
+          "name": "LblDia",
+          "x": 32,
+          "y": 144,
+          "width": 180,
+          "height": 36,
+          "text": "初始卷芯直径 (mm)",
+          "align": "left"
+        },
+        {
+          "type": "number_field",
+          "name": "SetDia",
+          "x": 240,
+          "y": 144,
+          "width": 160,
+          "height": 36,
+          "text": "76.20",
+          "decimals": 2,
+          "max_length": 8
+        }
+      ]
+    }
+  ]
+}

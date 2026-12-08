@@ -1,0 +1,175 @@
+{
+  "dsl_version": "1.0",
+  "project_name": "itpeasy_test1",
+  "screen_name": "AI_暗色集控大屏",
+  "theme": "dark_scada",
+  "bg_color": "#0B1220",
+  "canvas": {
+    "width": 1024,
+    "height": 768
+  },
+  "widgets": [
+    {
+      "type": "card",
+      "name": "DarkHeaderBg",
+      "x": 0,
+      "y": 0,
+      "width": 1024,
+      "height": 58,
+      "variant": "header_bar"
+    },
+    {
+      "type": "text",
+      "name": "DarkHeaderTitle",
+      "x": 18,
+      "y": 11,
+      "width": 520,
+      "height": 36,
+      "variant": "header_bar",
+      "bg_color": "transparent",
+      "text": "汇川 ITP 暗色 SCADA 整页生成演示",
+      "align": "left"
+    },
+    {
+      "type": "datetime",
+      "name": "DarkClock",
+      "x": 810,
+      "y": 11,
+      "width": 196,
+      "height": 36,
+      "variant": "header_bar"
+    },
+    {
+      "type": "card",
+      "name": "DarkCardLeft",
+      "x": 20,
+      "y": 78,
+      "width": 482,
+      "height": 290
+    },
+    {
+      "type": "text",
+      "name": "DarkTitleLeft",
+      "x": 38,
+      "y": 92,
+      "width": 260,
+      "height": 30,
+      "variant": "title",
+      "text": "主轴与张力实时监控",
+      "align": "left"
+    },
+    {
+      "type": "line",
+      "name": "DarkSepLeft",
+      "x": 38,
+      "y": 128,
+      "x2": 484,
+      "y2": 128
+    },
+    {
+      "type": "text",
+      "name": "DarkLblT1",
+      "x": 38,
+      "y": 150,
+      "width": 160,
+      "height": 36,
+      "text": "放卷张力 (N)",
+      "align": "left"
+    },
+    {
+      "type": "number_field",
+      "name": "DarkIO_T1",
+      "x": 220,
+      "y": 150,
+      "width": 160,
+      "height": 36,
+      "max_length": 8,
+      "decimals": 2
+    },
+    {
+      "type": "text",
+      "name": "DarkLblT2",
+      "x": 38,
+      "y": 204,
+      "width": 160,
+      "height": 36,
+      "text": "收卷张力 (N)",
+      "align": "left"
+    },
+    {
+      "type": "number_field",
+      "name": "DarkIO_T2",
+      "x": 220,
+      "y": 204,
+      "width": 160,
+      "height": 36,
+      "max_length": 8,
+      "decimals": 2
+    },
+    {
+      "type": "progress_bar",
+      "name": "DarkPB",
+      "x": 38,
+      "y": 284,
+      "width": 444,
+      "height": 34
+    },
+    {
+      "type": "card",
+      "name": "DarkCardRight",
+      "x": 522,
+      "y": 78,
+      "width": 482,
+      "height": 290
+    },
+    {
+      "type": "text",
+      "name": "DarkTitleRight",
+      "x": 540,
+      "y": 92,
+      "width": 260,
+      "height": 30,
+      "variant": "title",
+      "text": "产线模式控制",
+      "align": "left"
+    },
+    {
+      "type": "line",
+      "name": "DarkSepRight",
+      "x": 540,
+      "y": 128,
+      "x2": 986,
+      "y2": 128
+    },
+    {
+      "type": "button",
+      "name": "DarkBtnStart",
+      "x": 544,
+      "y": 168,
+      "width": 132,
+      "height": 50,
+      "variant": "success",
+      "text": "自动运行"
+    },
+    {
+      "type": "button",
+      "name": "DarkBtnStop",
+      "x": 696,
+      "y": 168,
+      "width": 132,
+      "height": 50,
+      "variant": "danger",
+      "text": "紧急停止"
+    },
+    {
+      "type": "button",
+      "name": "DarkBtnReset",
+      "x": 848,
+      "y": 168,
+      "width": 132,
+      "height": 50,
+      "variant": "primary",
+      "text": "参数复位"
+    }
+  ]
+}

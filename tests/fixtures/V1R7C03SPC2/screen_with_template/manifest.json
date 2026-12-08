@@ -1,0 +1,51 @@
+{
+  "dumped_at": "2026-11-26T00:55:27",
+  "format_count": 5,
+  "formats": [
+    {
+      "index": 1,
+      "format_id": 49161,
+      "name": "DataObject",
+      "is_custom": true,
+      "size": 4,
+      "file": "01_0xC009_DataObject.bin",
+      "note": null
+    },
+    {
+      "index": 2,
+      "format_id": 50090,
+      "name": "InoTouchPad/ScreenContents/copyInfo",
+      "is_custom": true,
+      "size": 1249,
+      "file": "02_0xC3AA_InoTouchPad_ScreenContents_copyInfo.bin",
+      "note": null
+    },
+    {
+      "index": 3,
+      "format_id": 50636,
+      "name": "InoTouchPad/ScreenContents/copy",
+      "is_custom": true,
+      "size": 10353,
+      "file": "03_0xC5CC_InoTouchPad_ScreenContents_copy.bin",
+      "note": null
+    },
+    {
+      "index": 4,
+      "format_id": 49930,
+      "name": "InoTouchPad/ScreenTree/copy",
+      "is_custom": true,
+      "size": 20,
+      "file": "04_0xC30A_InoTouchPad_ScreenTree_copy.bin",
+      "note": null
+    },
+    {
+      "index": 5,
+      "format_id": 49171,
+      "name": "Ole Private Data",
+      "is_custom": true,
+      "size": 184,
+      "file": "05_0xC013_Ole_Private_Data.bin",
+      "note": null
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "widget_type": "number_io_field",
+  "class_name": "NumberIOField",
+  "qss_selector": "QSSLineEdit",
+  "verified_from": "tests/fixtures/V1R7C03SPC2/number_io_field",
+  "properties": [
+    {"key": "className", "qtype": 10, "default": "NumberIOField"},
+    {"key": "section", "qtype": 10, "default": "AbstractItem"},
+    {"key": "id", "qtype": 2, "default": 10001},
+    {"key": "objectName", "qtype": 10, "default": "NumberIOField_1"},
+    {"key": "transform", "qtype": 81, "default": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]},
+    {"key": "geometry", "qtype": 20, "default": [0.0, 0.0, 96.0, 34.0]},
+    {"key": "pos", "qtype": 26, "default": [100.0, 100.0]},
+    {"key": "operationRecordEnabled", "qtype": 1, "default": false},
+    {"key": "text", "qtype": 10, "default": "00000.00"},
+    {"key": "tagId", "qtype": 2, "default": -1},
+    {"key": "upperLimit", "qtype": 10, "default": "<No limit>#0"},
+    {"key": "lowerLimit", "qtype": 10, "default": "<No limit>#0"},
+    {"key": "styleSheet", "qtype": 10, "default": "QSSLineEdit { color: #16232E; border: 1px solid #CFE0EC; border-radius: 6px; }"},
+    {"key": "maxLength", "qtype": 2, "default": 8},
+    {"key": "decimals", "qtype": 2, "default": 2},
+    {"key": "alignment", "qtype": 2, "default": 132},
+    {"key": "section", "qtype": 10, "default": "WidgetItemAnimation"}
+  ]
+}
