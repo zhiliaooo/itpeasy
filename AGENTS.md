@@ -67,6 +67,7 @@ pytest -q -m "not slow"
 - 遵循 `from __future__ import annotations`、`@dataclass(slots=True)`、`pathlib.Path`、UTF-8 JSON (`ensure_ascii=False`)。
 - 所有桌面与剪贴板变更必须置于 `BridgeController._lock` 内，禁止在 `bridge/server.py` 中绕过锁或直接调用 `ctypes`。
 - 严禁在源码中硬编码个人本机路径（`D:/...`）。
+- **现场工程备份必须整目录**：修改客户 `.hmiproj` 前备份整个 HMI 项目文件夹（`.hmiproj` + `images/` + `fonts/` + `plugins/` + `projectInfo.xml`），禁止只备份单个 `.hmiproj`。
 - 保持 `tests/test_architecture_boundaries.py` 与 `tests/test_transport_boundaries.py` 锁定的单向依赖（`profiles` 绝不反向依赖 `backend`）。
 - 编解码器必须保留未知/原始头部、QVariant、XML 和尾部字段；二进制往返必须逐字节一致。
 - 只写入四种核心 `InoTouchPad/...` 剪贴板格式，绝不手动构造 OLE `DataObject` / `Ole Private Data`。

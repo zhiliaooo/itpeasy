@@ -2,6 +2,13 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.6] - 2026-12-10
+
+### 现场工程备份规则与文档同步
+- **整目录备份强制规则**：修改现场 `.hmiproj` 前必须备份整个 HMI 项目文件夹（`.hmiproj` + `images/` + `fonts/` + `plugins/` + `projectInfo.xml`），禁止只备份单个 `.hmiproj`；原因是 `.hmiproj` 不自包含，编译/运行依赖同级资源。
+- `skills/itp-hmi-designer/SKILL.md`（仓库根与 `src/itpeasy/assets/skills/` 双镜像逐字节一致）与 `AGENTS.md` 已同步该规则。
+- 本版为规则/文档修正，无代码行为变更；全量回归保持 1,366 项全绿。
+
 ## [0.7.5] - 2026-12-10
 
 ### 真实现场工程增量编辑、EIPTagsAccess 透传与 ITP 保存关闭闭环

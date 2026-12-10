@@ -68,11 +68,12 @@ description: Design, inspect, validate, and build industrial HMI screens and mul
 3. 先调 `itp_validate_project(project=..., backend="clipboard")`，通过后再调 `itp_apply_project`（默认 `inline_images: "summary"` 最多内联 2 张截图防上下文爆仓，其余页通过返回路径或 `itp_open_screen` + `itp_capture_canvas` 按需抽查）。
 
 ### 修改已有现场工程（增量追加 / 局部补丁）
+> **任何现场工程改动前必须整目录备份**：复制整个 HMI 项目文件夹（`.hmiproj` + `images/` + `fonts/` + `plugins/` + `projectInfo.xml`），禁止只备份单个 `.hmiproj`。
 1. 先 `itp_hmiproj_info` 或 `itp_hmiproj_export(screen_id=...)` 确认目标画面名、现有控件与标签。
 2. **加画面/加控件**用 `itp_hmiproj_append`（不要用 rebuild 整工程重建）：`action="screen"` 或 `action="widgets"`；旧行逐字节不变，自动写 i18n/图片/导航并支持 `tag_bindings`。
 3. **改已有属性**用 `itp_hmiproj_patch`（文本/位置/绑定/导航）。
 4. 写入前若返回 `itp_open_warning`（目标工程正被 ITP 打开），先调用 `itp_close_itp(project_path=..., save=true)` 保存并关闭 ITP，再重试；返回 `ITP_PROJECT_OPEN` 硬门禁时必须关闭 ITP，或显式传 `acknowledge_itp_open=true`。
-5. 输出是新的 `.hmiproj`；`itp_hmiproj_verify` 验收通过后，关闭 ITP、备份原文件，再把新 `.hmiproj` 覆盖回原 HMI 目录（`images/`、`fonts/`、`plugins/` 保留原位即可，无需复制到输出目录）。
+5. 输出是新的 `.hmiproj`；`itp_hmiproj_verify` 验收通过后，关闭 ITP、**备份整个原 HMI 项目文件夹**（`.hmiproj` + `images/` + `fonts/` + `plugins/` + `projectInfo.xml`），再把新 `.hmiproj` 覆盖回原 HMI 目录（`images/`、`fonts/`、`plugins/` 保留原位即可，无需复制到输出目录）。
 
 ---
 

@@ -1,4 +1,4 @@
-# itpeasy 现状（v0.7.5，2026-12-10）
+# itpeasy 现状（v0.7.6，2026-12-10）
 
 > 一页式项目现状说明。架构边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，版本与控件兼容矩阵见 [`COMPATIBILITY.md`](COMPATIBILITY.md)，版本变更见 [`../CHANGELOG.md`](../CHANGELOG.md)，测试分组见 [`../tests/README.md`](../tests/README.md)。
 
@@ -52,6 +52,7 @@
 | **v0.7.3** | 控件类型不确定时的**用户确认门禁**（`WIDGET_TYPE_CONFIRMATION_REQUIRED` 返回 + `questions[]` + `submit(artifact="decisions")` / `accept_defaults`）、小徽标内文字对称居中、匿名 `+/-` 步进/选项行/数值框语义分类 | ✅ 已发布 |
 | **v0.7.4** | 原生控件 decision 白名单对齐 **59 类**与 native 直出（`symbolic_io_field`/`table`/`trend_view` 等）、透明无边框数值/字符/时间字段识别与确认门禁、公开仓增量发布 | ✅ 已发布 |
 | **v0.7.5** | 已有工程增量追加 **`itp_hmiproj_append`**、EIPTagsAccess raw 驱动透传、patch 自动补 `tagId`/位写模式、导出名对齐 `Screen.Name`、多页 PAGE 选页门禁、rebuild 部分 spec 安全门禁、UIPI 结构化建议、ITP 占用防护与 **`itp_close_itp`** 一键保存关闭 | ✅ 已发布 |
+| **v0.7.6** | 现场工程备份规则：修改 `.hmiproj` 前必须备份**整个 HMI 项目文件夹**（含 `images/`、`fonts/`、`plugins/`、`projectInfo.xml`），禁止只备份单个 `.hmiproj`；SKILL 双镜像与 AGENTS.md 同步 | ✅ 已发布 |
 
 ## 3. 双后端能力对比摘要
 
