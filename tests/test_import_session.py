@@ -1175,6 +1175,26 @@ class TestWidgetTypeConfirmationGate(unittest.TestCase):
             self.assertEqual(widget["text"], "运行")
             self.assertEqual(mgr.status(sid)["pending_question_count"] if "pending_question_count" in mgr.status(sid) else 0, 0)
 
+    def test_native_widget_type_decision_is_accepted_and_emitted(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_typegate_") as tmp:
+            mgr = ImportSessionManager(base_dir=Path(tmp))
+            sid = self._start_ready_session(mgr)
+
+            blocked = mgr.compile(sid)
+            question = blocked["questions"][0]
+            answered = mgr.submit(
+                sid,
+                "decisions",
+                data={"decisions": [{"id": question["id"], "hmi_type": "symbolic_io_field"}]},
+            )
+            self.assertEqual(answered["applied_decisions"], {"30:2": "symbolic_io_field"})
+
+            compiled = mgr.compile(sid)
+            self.assertTrue(compiled["ok"], compiled.get("error"))
+            widget = next(w for w in compiled["spec_dict"]["widgets"] if w["name"] == "panel_x")
+            self.assertEqual(widget["type"], "symbolic_io_field")
+            self.assertEqual(widget["text"], "运行")
+
     def test_accept_defaults_bypasses_gate_and_keeps_recommendation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="itpeasy_typegate_") as tmp:
             mgr = ImportSessionManager(base_dir=Path(tmp))

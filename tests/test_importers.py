@@ -2020,6 +2020,34 @@ html, body { width:1024px; height:768px; background:#E9EDF3; font-family:"Micros
                         }
                     ],
                 },
+                {
+                    "id": "30:6",
+                    "name": "panel_z",
+                    "type": "FRAME",
+                    "x": 40,
+                    "y": 120,
+                    "width": 200,
+                    "height": 48,
+                    "cornerRadius": 6,
+                    "fills": [{"type": "SOLID", "color": {"r": 1.0, "g": 1.0, "b": 1.0}, "opacity": 1.0}],
+                    "strokes": [{"type": "SOLID", "color": {"r": 0.81, "g": 0.88, "b": 0.93}, "opacity": 1.0}],
+                    "strokeWeight": 1,
+                    "children": [
+                        {
+                            "id": "30:7",
+                            "name": "label_z",
+                            "type": "TEXT",
+                            "x": 90,
+                            "y": 132,
+                            "width": 100,
+                            "height": 24,
+                            "characters": "材料类型",
+                            "fontSize": 15,
+                            "textAlignHorizontal": "CENTER",
+                            "fills": [{"type": "SOLID", "color": {"r": 0.08, "g": 0.16, "b": 0.24}, "opacity": 1.0}],
+                        }
+                    ],
+                },
             ],
         }
 
@@ -2032,6 +2060,7 @@ html, body { width:1024px; height:768px; background:#E9EDF3; font-family:"Micros
         by_source = {q["source_id"]: q for q in questions}
         self.assertIn("30:2", by_source)
         self.assertIn("30:4", by_source)
+        self.assertIn("30:6", by_source)
         self.assertEqual(by_source["30:2"]["candidates"], ["button", "text"])
         self.assertEqual(by_source["30:2"]["recommended"], "button")
         self.assertEqual(by_source["30:4"]["current_guess"], "number_field")
@@ -2039,13 +2068,18 @@ html, body { width:1024px; height:768px; background:#E9EDF3; font-family:"Micros
         auto_widgets = {w["name"]: w for w in auto.spec_dict["widgets"]}
         self.assertEqual(auto_widgets["panel_x"]["type"], "button")
         self.assertEqual(auto_widgets["panel_y"]["type"], "number_field")
+        self.assertEqual(auto_widgets["panel_z"]["type"], "button")
 
         decided = run_import_workflow(
             tree,
             options=ImportOptions(
                 source="ardot",
                 stop_after="map_to_dsl",
-                type_decisions={"30:2": "text", "30:4": "number_field:output"},
+                type_decisions={
+                    "30:2": "text",
+                    "30:4": "number_field:output",
+                    "30:6": "symbolic_io_field",
+                },
             ),
         )
         self.assertTrue(decided.ok, decided.error)
@@ -2055,6 +2089,149 @@ html, body { width:1024px; height:768px; background:#E9EDF3; font-family:"Micros
         self.assertEqual(widgets["panel_x"]["text"], "运行")
         self.assertEqual(widgets["panel_y"]["type"], "number_field")
         self.assertEqual(widgets["panel_y"]["extra"].get("editMode"), "Output")
+        self.assertEqual(widgets["panel_z"]["type"], "symbolic_io_field")
+        self.assertEqual(widgets["panel_z"]["text"], "材料类型")
+
+    def test_transparent_numeric_displays_and_inputs_are_not_static_text(self) -> None:
+        tree = {
+            "id": "40:1",
+            "name": "主画面",
+            "type": "FRAME",
+            "x": 0,
+            "y": 0,
+            "width": 1024,
+            "height": 768,
+            "fills": [{"type": "SOLID", "color": {"r": 0.93, "g": 0.95, "b": 0.97}, "opacity": 1.0}],
+            "children": [
+                # KPI: caption above + transparent centered number -> read-only display
+                {"id": "40:10", "name": "cap", "type": "TEXT", "x": 100, "y": 90, "width": 80, "height": 18,
+                 "characters": "实际长度", "fontSize": 12,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.3, "g": 0.3, "b": 0.3}, "opacity": 1.0}]},
+                {"id": "40:11", "name": "val_kpi", "type": "TEXT", "x": 100, "y": 112, "width": 80, "height": 28,
+                 "characters": "320.5", "fontSize": 22, "textAlignHorizontal": "CENTER",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.2, "b": 0.3}, "opacity": 1.0}]},
+                # Table row: "长度：" caption + right-aligned transparent number
+                {"id": "40:20", "name": "lbl_row", "type": "TEXT", "x": 300, "y": 220, "width": 80, "height": 24,
+                 "characters": "长度：", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                {"id": "40:21", "name": "val_row", "type": "TEXT", "x": 420, "y": 220, "width": 90, "height": 24,
+                 "characters": "280", "fontSize": 14, "textAlignHorizontal": "RIGHT",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                # Unit-suffixed transparent number
+                {"id": "40:22", "name": "val_unit", "type": "TEXT", "x": 420, "y": 260, "width": 60, "height": 24,
+                 "characters": "15.0", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                {"id": "40:23", "name": "unit_mm", "type": "TEXT", "x": 484, "y": 260, "width": 24, "height": 24,
+                 "characters": "mm", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                # Step badge must stay static text and must NOT raise a question
+                {"id": "40:30", "name": "序号1", "type": "ELLIPSE", "x": 600, "y": 300, "width": 29, "height": 29,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.08, "g": 0.4, "b": 0.64}, "opacity": 1.0}]},
+                {"id": "40:31", "name": "badge_num", "type": "TEXT", "x": 610.5, "y": 305, "width": 8, "height": 18,
+                 "characters": "1", "fontSize": 13, "textAlignHorizontal": "CENTER",
+                 "fills": [{"type": "SOLID", "color": {"r": 1.0, "g": 1.0, "b": 1.0}, "opacity": 1.0}]},
+                # Weak centered number with no label -> text + user confirmation question
+                {"id": "40:40", "name": "weak_num", "type": "TEXT", "x": 700, "y": 400, "width": 50, "height": 24,
+                 "characters": "2024", "fontSize": 14, "textAlignHorizontal": "CENTER",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                # Named transparent inputs (no border/fill) must still be fields
+                {"id": "40:50", "name": "输入_1", "type": "TEXT", "x": 700, "y": 500, "width": 90, "height": 24,
+                 "characters": "85.0", "fontSize": 14, "textAlignHorizontal": "RIGHT",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                {"id": "40:51", "name": "输入名称", "type": "TEXT", "x": 700, "y": 540, "width": 120, "height": 24,
+                 "characters": "配方A", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                # Borderless character value with a colon caption -> ask string_field/text
+                {"id": "40:60", "name": "lbl_cpp", "type": "TEXT", "x": 700, "y": 620, "width": 90, "height": 24,
+                 "characters": "配方名称：", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                {"id": "40:61", "name": "val_cpp", "type": "TEXT", "x": 800, "y": 620, "width": 60, "height": 24,
+                 "characters": "CPP", "fontSize": 14, "textAlignHorizontal": "RIGHT",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                # Right-aligned character value in a table row (label on the left, no colon)
+                {"id": "40:62", "name": "lbl_state", "type": "TEXT", "x": 700, "y": 660, "width": 40, "height": 24,
+                 "characters": "状态", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                {"id": "40:63", "name": "val_state", "type": "TEXT", "x": 800, "y": 660, "width": 80, "height": 24,
+                 "characters": "运行中", "fontSize": 14, "textAlignHorizontal": "RIGHT",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                # Borderless time display -> ask datetime / string_field / text
+                {"id": "40:70", "name": "lbl_time", "type": "TEXT", "x": 700, "y": 700, "width": 60, "height": 24,
+                 "characters": "时间：", "fontSize": 14,
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+                {"id": "40:71", "name": "val_time", "type": "TEXT", "x": 820, "y": 700, "width": 80, "height": 24,
+                 "characters": "16:42", "fontSize": 14, "textAlignHorizontal": "RIGHT",
+                 "fills": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.1, "b": 0.1}, "opacity": 1.0}]},
+            ],
+        }
+
+        res = run_import_workflow(
+            tree, options=ImportOptions(source="ardot", stop_after="map_to_dsl")
+        )
+        self.assertTrue(res.ok, res.error)
+        by_name = {w["name"]: w for w in res.spec_dict["widgets"]}
+
+        kpi = by_name["val_kpi"]
+        self.assertEqual(kpi["type"], "number_field")
+        self.assertEqual(kpi["extra"].get("editMode"), "Output")
+        self.assertEqual(kpi["bg_color"], "transparent")
+        self.assertEqual(kpi["border_width"], 0)
+        self.assertEqual(kpi["border_radius"], 0)
+
+        row = by_name["val_row"]
+        self.assertEqual(row["type"], "number_field")
+        self.assertEqual(row["extra"].get("editMode"), "Output")
+        self.assertEqual(row["align"], "right")
+
+        self.assertEqual(by_name["val_unit"]["type"], "number_field")
+        self.assertEqual(by_name["cap"]["type"], "text")
+        self.assertEqual(by_name["lbl_row"]["type"], "text")
+        self.assertEqual(by_name["unit_mm"]["type"], "text")
+
+        self.assertEqual(by_name["badge_num"]["type"], "text")
+        self.assertEqual(by_name["weak_num"]["type"], "text")
+        questions = {q["source_id"]: q for q in res.report["classification_questions"]}
+        self.assertNotIn("40:31", questions)
+        self.assertIn("40:40", questions)
+        self.assertEqual(questions["40:40"]["candidates"], ["number_field:output", "number_field", "text"])
+        self.assertEqual(questions["40:40"]["recommended"], "number_field:output")
+
+        self.assertEqual(by_name["输入_1"]["type"], "number_field")
+        self.assertEqual(by_name["输入名称"]["type"], "string_field")
+
+        # Borderless character values are not frozen as text: they raise a question.
+        self.assertEqual(by_name["val_cpp"]["type"], "text")
+        self.assertEqual(by_name["val_state"]["type"], "text")
+        self.assertIn("40:61", questions)
+        self.assertEqual(questions["40:61"]["reason"], "value_like_string_text")
+        self.assertEqual(
+            questions["40:61"]["candidates"], ["string_field", "symbolic_io_field", "text"]
+        )
+        self.assertEqual(questions["40:61"]["recommended"], "string_field")
+        self.assertIn("40:63", questions)
+        self.assertEqual(questions["40:63"]["reason"], "value_like_string_text")
+        self.assertIn("40:71", questions)
+        self.assertEqual(questions["40:71"]["reason"], "value_like_datetime_text")
+        self.assertEqual(
+            questions["40:71"]["candidates"], ["datetime", "string_field", "text"]
+        )
+        self.assertEqual(questions["40:71"]["recommended"], "datetime")
+        # Plain labels/captions must not raise questions.
+        self.assertNotIn("40:10", questions)
+        self.assertNotIn("40:20", questions)
+        self.assertNotIn("40:60", questions)
+        self.assertNotIn("40:62", questions)
+
+    def test_decision_types_cover_full_profile_widget_catalog(self) -> None:
+        from itpeasy.importers.mapper import DECISION_TYPES
+        from itpeasy.version.registry import ProfileRegistry
+
+        resolution = ProfileRegistry().resolve("V1R7C03SPC2")
+        self.assertIsNotNone(resolution.adapter)
+        catalog = set(resolution.adapter.load_widget_catalog())
+        self.assertEqual(len(catalog), 59)
+        self.assertEqual(catalog - set(DECISION_TYPES), set())
+        self.assertIn("symbolic_io_field", DECISION_TYPES)
 
 
 if __name__ == "__main__":

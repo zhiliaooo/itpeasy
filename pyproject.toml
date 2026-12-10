@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "itpeasy"
-version = "0.7.3"
+version = "0.7.4"
 description = "AI-first MCP server, Skill, offline .hmiproj backend, and Windows Desktop Bridge for Inovance InoTouchPad (ITP)."
 readme = "README.md"
 license = { text = "MIT" }

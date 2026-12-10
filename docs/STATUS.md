@@ -1,4 +1,4 @@
-# itpeasy 现状（v0.7.3，2026-12-08）
+# itpeasy 现状（v0.7.4，2026-12-10）
 
 > 一页式项目现状说明。架构边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，版本与控件兼容矩阵见 [`COMPATIBILITY.md`](COMPATIBILITY.md)，版本变更见 [`../CHANGELOG.md`](../CHANGELOG.md)，测试分组见 [`../tests/README.md`](../tests/README.md)。
 
@@ -50,6 +50,7 @@
 | v0.7.0 | 客户端无关设计稿强制导入状态机 **`itp_import_session`**（Ardot JSONL 自动下载、截断展开、`PAGE` 多容器布局队列、双硬门禁、一键直出 `.hmiproj`）、多页离线重建 `ScreenScene` `i18n` 自动同步、隐形 `HMISimulator` `WM_ACTIVATE` 点击修复、`screen_key` 导航目标注册 | ✅ 已完成 |
 | **v0.7.2** | 通用「图片 → HMI」步进状态机 **`itp_import_session(source="image")`**（非标分辨率确认门禁、分栏/侧边栏量尺刻度图、黑边裁除与异比例防畸变、Logo/P&ID 无损裁片自动转原生 `GraphicsView`、无头 Edge 像素 Diff 硬门禁与三联热力图）、离线圆角/边框文本展开、HTML 混合文本/Flex 居中/按钮/数值域增强、`HMIRuntime` 任意分辨率精准选窗 | ✅ 已发布 |
 | **v0.7.3** | 控件类型不确定时的**用户确认门禁**（`WIDGET_TYPE_CONFIRMATION_REQUIRED` 返回 + `questions[]` + `submit(artifact="decisions")` / `accept_defaults`）、小徽标内文字对称居中、匿名 `+/-` 步进/选项行/数值框语义分类 | ✅ 已发布 |
+| **v0.7.4** | 原生控件 decision 白名单对齐 **59 类**与 native 直出（`symbolic_io_field`/`table`/`trend_view` 等）、透明无边框数值/字符/时间字段识别与确认门禁、公开仓增量发布 | ✅ 已发布 |
 
 ## 3. 双后端能力对比摘要
 

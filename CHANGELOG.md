@@ -2,6 +2,15 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.4] - 2026-12-10
+
+### 原生控件直出、透明字段识别与确认门禁扩展
+- **decision 白名单对齐 59 类（`importers/mapper.py`）**：`DECISION_TYPES` 与 profile `load_widget_catalog()` 完全对齐（`catalog.json` + 全部 `native_templates.json`），`symbolic_io_field`、`table`、`trend_view`、`alarm_bar` 等原生控件可直接通过 `submit(artifact="decisions")` 指定；新增通用 native 发射分支，避免非基础类型落回 `text`。
+- **透明无边框字段识别**：命名输入不再要求填充/边框；透明数值按空间证据（右对齐、单位、冒号标签/KPI 标题、步进邻接）自动识别为 `number_field`（只读 `Output` / 可编辑 `InOutput`），并保持 `bg_color="transparent"`、`border_width=0`、`border_radius=0`。
+- **不确定字符值向用户提问**：弱证据透明数值、值位字符文本（左侧 `xxx：` 或右对齐行内单元格）、值位时间显示（如 `16:42`）不再静默落成 `text`，而是进入 `WIDGET_TYPE_CONFIRMATION_REQUIRED` 门禁，候选分别为 `number_field:output/number_field/text`、`string_field/symbolic_io_field/text`、`datetime/string_field/text`。
+- **发布流程**：公开仓切换为增量提交与 fast-forward 推送（私有脚本 `tools/release/publish_public.py`）。
+- 全量回归 **1,289 项**全部通过。
+
 ## [0.7.3] - 2026-12-08
 
 ### 控件类型不确定时向用户确认的门禁与语义分类修复

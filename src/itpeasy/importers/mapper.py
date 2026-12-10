@@ -226,6 +226,252 @@ def _has_adjacent_stepper(node: DesignNode, nodes: list[DesignNode]) -> bool:
     return False
 
 
+_UNIT_WORDS: frozenset[str] = frozenset(
+    {
+        "mm",
+        "cm",
+        "m",
+        "km",
+        "s",
+        "ms",
+        "min",
+        "h",
+        "kg",
+        "g",
+        "t",
+        "rpm",
+        "m/min",
+        "mm/s",
+        "r/min",
+        "%",
+        "‰",
+        "℃",
+        "°c",
+        "毫米",
+        "厘米",
+        "米",
+        "千米",
+        "秒",
+        "毫秒",
+        "分",
+        "分钟",
+        "小时",
+        "千克",
+        "公斤",
+        "克",
+        "吨",
+        "件",
+        "个",
+        "台",
+        "套",
+        "度",
+        "转",
+        "伏",
+        "安",
+        "千瓦",
+    }
+)
+
+
+def _looks_like_unit_text(text: str) -> bool:
+    s = (text or "").strip()
+    if not s or len(s) > 12 or any(ch.isdigit() for ch in s):
+        return False
+    return s.lower() in _UNIT_WORDS
+
+
+def _is_inside_badge_shape(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Return True when a short text sits centered inside a small filled/bordered shape."""
+    nb = node.box
+    if nb is None:
+        return False
+    ncx = nb.x + nb.width / 2.0
+    ncy = nb.y + nb.height / 2.0
+    for other in nodes:
+        if other is node or other.box is None:
+            continue
+        ob = other.box
+        if max(ob.width, ob.height) > 72.0:
+            continue
+        if not ob.contains(nb, tol=3.0):
+            continue
+        has_shape = bool(other.style.bg_color) or bool(
+            other.style.border_width and other.style.border_color
+        )
+        if not has_shape:
+            continue
+        ocx = ob.x + ob.width / 2.0
+        ocy = ob.y + ob.height / 2.0
+        if abs(ncx - ocx) <= max(4.0, ob.width * 0.2) and abs(ncy - ocy) <= max(
+            4.0, ob.height * 0.25
+        ):
+            return True
+    return False
+
+
+def _is_transparent_numeric_text(node: DesignNode) -> bool:
+    """Plain (no fill/border) text whose whole content is a number."""
+    if node.kind != "text" or node.box is None:
+        return False
+    txt = (node.text or "").strip()
+    if not _STRICT_NUMERIC_RE.match(txt):
+        return False
+    if node.style.bg_color and node.style.bg_color != "transparent":
+        return False
+    if node.style.border_width and node.style.border_width > 0 and node.style.border_color:
+        return False
+    b = node.box
+    if b.width < 28.0 or b.height < 15.0 or b.height > 64.0:
+        return False
+    return True
+
+
+def _has_adjacent_unit_label(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Return True when a short unit token (mm/%/℃/...) sits right beside the number."""
+    if node.box is None:
+        return False
+    nb = node.box
+    ncy = nb.y + nb.height / 2.0
+    for other in nodes:
+        if other is node or other.box is None:
+            continue
+        if not _looks_like_unit_text(other.text or ""):
+            continue
+        ob = other.box
+        ocy = ob.y + ob.height / 2.0
+        if abs(ncy - ocy) > max(8.0, min(nb.height, ob.height) * 0.5):
+            continue
+        gap = ob.x - nb.right
+        if -2.0 <= gap <= 30.0:
+            return True
+    return False
+
+
+def _has_value_caption(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Return True when the number is paired with a label (left ':' caption or KPI caption above)."""
+    if node.box is None:
+        return False
+    nb = node.box
+    ncy = nb.y + nb.height / 2.0
+    for other in nodes:
+        if other is node or other.box is None:
+            continue
+        txt = (other.text or "").strip()
+        if not txt or len(txt) > 24 or _STRICT_NUMERIC_RE.match(txt):
+            continue
+        ob = other.box
+        same_row = abs((ob.y + ob.height / 2.0) - ncy) <= max(10.0, nb.height * 0.6)
+        if (
+            same_row
+            and ob.right <= nb.x + 2.0
+            and nb.x - ob.right <= 240.0
+            and txt.endswith((":", "："))
+        ):
+            return True
+        if (
+            ob.bottom <= nb.y + 4.0
+            and nb.y - ob.bottom <= 48.0
+            and min(ob.right, nb.right) - max(ob.x, nb.x) >= nb.width * 0.4
+        ):
+            return True
+    return False
+
+
+def _is_value_like_transparent_numeric(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Strong spatial evidence that a borderless number is a live value field, not a label."""
+    if not _is_transparent_numeric_text(node):
+        return False
+    if _is_inside_badge_shape(node, nodes):
+        return False
+    if _has_adjacent_stepper(node, nodes):
+        return True
+    if (node.style.align or "").lower() == "right":
+        return True
+    if _has_adjacent_unit_label(node, nodes):
+        return True
+    if _has_value_caption(node, nodes):
+        return True
+    return False
+
+
+def _has_left_text_label(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Return True when a short non-numeric text sits to the left on the same row."""
+    if node.box is None:
+        return False
+    nb = node.box
+    ncy = nb.y + nb.height / 2.0
+    for other in nodes:
+        if other is node or other.box is None:
+            continue
+        txt = (other.text or "").strip()
+        if not txt or _STRICT_NUMERIC_RE.match(txt):
+            continue
+        ob = other.box
+        ocy = ob.y + ob.height / 2.0
+        if abs(ncy - ocy) > max(10.0, nb.height * 0.6):
+            continue
+        gap = nb.x - ob.right
+        if -2.0 <= gap <= 260.0:
+            return True
+    return False
+
+
+def _is_transparent_plain_text(node: DesignNode) -> bool:
+    """Short, single-line, borderless text (no fill / no visible border)."""
+    if node.kind != "text" or node.box is None:
+        return False
+    txt = (node.text or "").strip()
+    if not txt or "\n" in txt or len(txt) > 24:
+        return False
+    if _STRICT_NUMERIC_RE.match(txt) or txt.endswith((":", "：")):
+        return False
+    if _looks_like_unit_text(txt) or _has_static_badge_name(node.name):
+        return False
+    if node.style.bg_color and node.style.bg_color != "transparent":
+        return False
+    if node.style.border_width and node.style.border_width > 0 and node.style.border_color:
+        return False
+    b = node.box
+    if b.width < 24.0 or b.height < 14.0 or b.height > 56.0:
+        return False
+    return True
+
+
+def _has_left_colon_caption(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Return True when a ``xxxx：`` label sits directly to the left on the same row."""
+    if node.box is None:
+        return False
+    nb = node.box
+    ncy = nb.y + nb.height / 2.0
+    for other in nodes:
+        if other is node or other.box is None:
+            continue
+        txt = (other.text or "").strip()
+        if not txt or not txt.endswith((":", "：")) or _STRICT_NUMERIC_RE.match(txt):
+            continue
+        ob = other.box
+        ocy = ob.y + ob.height / 2.0
+        if abs(ncy - ocy) > max(10.0, nb.height * 0.6):
+            continue
+        gap = nb.x - ob.right
+        if -2.0 <= gap <= 240.0:
+            return True
+    return False
+
+
+def _is_value_like_plain_text(node: DesignNode, nodes: list[DesignNode]) -> bool:
+    """Borderless non-numeric text in a value position (caption/colon or table-row cell)."""
+    if not _is_transparent_plain_text(node):
+        return False
+    if _is_inside_badge_shape(node, nodes):
+        return False
+    if _has_left_colon_caption(node, nodes):
+        return True
+    if (node.style.align or "").lower() == "right" and _has_left_text_label(node, nodes):
+        return True
+    return False
+
+
 def _transform_box(
     box: DesignBox | None,
     *,
@@ -517,11 +763,12 @@ def _classify_visual_text_container(
             return ("text", inferred_align)
         return (None, inferred_align)
 
-    # Rule D: Named numeric/text input or readout field
-    if is_inp_named and has_visual_box:
+    # Rule D: Named numeric/text input or readout field (fill/border not required:
+    # borderless transparent inputs are common in industrial screens).
+    if is_inp_named:
         is_num = bool(_STRICT_NUMERIC_RE.match(txt) or NUMERIC_TEXT_RE.match(txt))
         kind = "input_number" if is_num else "input_text"
-        return (kind, _infer_inner_align(box, text_leaf, "center" if is_num else "left"))
+        return (kind, _infer_inner_align(box, text_leaf, "right" if is_num else "left"))
 
     if not has_visual_box or box.height < 20.0 or box.height > 76.0:
         return (None, inferred_align)
@@ -1309,6 +1556,20 @@ def _promote_leaf_and_spatial_controls(nodes: list[DesignNode]) -> list[DesignNo
         has_fill = bool(node.style.bg_color and node.style.bg_color != "transparent")
         has_border = bool(node.style.border_width and node.style.border_width > 0 and node.style.border_color)
         if not (has_fill or has_border):
+            # Borderless/transparent leaves: named inputs and value-like numerics are
+            # real fields even without a drawn box; static labels stay text.
+            if _has_input_name(node.name):
+                is_num = bool(_STRICT_NUMERIC_RE.match(txt) or NUMERIC_TEXT_RE.match(txt))
+                node.kind = "input_number" if is_num else "input_text"
+                node.attrs["data-hmi-transparent-field"] = "1"
+                if is_num and _is_readonly_numeric_style(node.name, node.style.bg_color, node.attrs):
+                    node.attrs["data-hmi-edit-mode"] = "Output"
+                continue
+            if _is_value_like_transparent_numeric(node, nodes):
+                node.kind = "input_number"
+                node.attrs["data-hmi-transparent-field"] = "1"
+                node.attrs["data-hmi-edit-mode"] = "Output"
+                node.attrs["data-hmi-transparent-numeric"] = "1"
             continue
         if _has_static_badge_name(node.name) and not _has_button_name(node.name) and not _has_input_name(node.name):
             continue
@@ -1363,6 +1624,7 @@ def _promote_leaf_and_spatial_controls(nodes: list[DesignNode]) -> list[DesignNo
         and i not in editable_stepper_nums
         and n.box is not None
         and not _explicit_hmi_type(n)
+        and not n.attrs.get("data-hmi-transparent-numeric")
         and re.match(r"^\d{1,2}$", (n.text or "").strip())
     ]
     used_in_row: set[int] = set()
@@ -1441,6 +1703,41 @@ def _promote_leaf_and_spatial_controls(nodes: list[DesignNode]) -> list[DesignNo
                 candidates=("number_field", "number_field:output", "text"),
                 recommended="number_field",
             )
+        elif node.kind == "text":
+            # Borderless numerics without strong spatial evidence may be KPI readouts
+            # or static labels; let the user confirm instead of silently emitting text.
+            if _is_transparent_numeric_text(node) and not _is_inside_badge_shape(node, nodes):
+                _mark_uncertain(
+                    node,
+                    reason="transparent_numeric_text",
+                    candidates=("number_field:output", "number_field", "text"),
+                    recommended="number_field:output",
+                )
+            elif _is_value_like_plain_text(node, nodes):
+                # Character display/input without a drawn box: could be a StringIOField
+                # or a symbolic dropdown; ask the user instead of freezing it as text.
+                txt = (node.text or "").strip()
+                if TIME_TEXT_RE.search(txt):
+                    _mark_uncertain(
+                        node,
+                        reason="value_like_datetime_text",
+                        candidates=("datetime", "string_field", "text"),
+                        recommended="datetime",
+                    )
+                elif NUMERIC_TEXT_RE.match(txt):
+                    _mark_uncertain(
+                        node,
+                        reason="value_like_numeric_text",
+                        candidates=("number_field:output", "number_field", "text"),
+                        recommended="number_field:output",
+                    )
+                else:
+                    _mark_uncertain(
+                        node,
+                        reason="value_like_string_text",
+                        candidates=("string_field", "symbolic_io_field", "text"),
+                        recommended="string_field",
+                    )
 
     return nodes
 
@@ -1498,19 +1795,69 @@ def _sanitize_widget_name(raw: str, used: set[str], fallback_idx: int) -> str:
 
 
 #: Widget types a user decision may force, plus ``:output``/``:input`` number_field variants.
+#: Mirrors the V1R7C03SPC2 profile's ``load_widget_catalog()`` (catalog.json + all
+#: native_templates.json entries = 59 types); a unit test locks the two together.
 DECISION_TYPES: frozenset[str] = frozenset(
     {
+        "alarm_bar",
+        "alarm_query_view",
+        "alarm_view",
+        "array_table_view",
+        "bar",
+        "bar_code",
+        "bezier",
+        "bit_button",
+        "bit_indicator",
         "button",
-        "text",
-        "number_field",
-        "string_field",
-        "datetime",
-        "progress_bar",
-        "graphics_view",
+        "c_watch_pin",
+        "canvas",
         "card",
-        "rect",
+        "data_view",
+        "database_view",
+        "datetime",
+        "dyn_curve",
         "ellipse",
+        "embed_screen_view",
+        "file_browser_view",
+        "flow_block",
+        "gauge",
+        "gif_display",
+        "graphic_io_field",
+        "graphic_switch",
+        "graphics_view",
+        "group_data_view",
+        "ino_meter",
+        "io_monitor_view",
+        "knob",
+        "led_light",
         "line",
+        "meter",
+        "number_field",
+        "operation_record_view",
+        "pie_chart",
+        "polygon",
+        "polyline",
+        "progress_bar",
+        "qr_code",
+        "recipe_view",
+        "rect",
+        "report_view",
+        "round_progress_bar",
+        "set_iot_wifi_ip",
+        "simple_graphics_view",
+        "slider",
+        "string_field",
+        "symbolic_io_field",
+        "table",
+        "tag_monitor_view",
+        "text",
+        "text_switch",
+        "timer",
+        "trend_view",
+        "user_view",
+        "word_button",
+        "word_indicator",
+        "xy_curve",
     }
 )
 
@@ -1526,6 +1873,16 @@ def _describe_classification_question(
     size = f"{round(box.width)}×{round(box.height)}"
     if node.attrs.get("data-hmi-uncertain-reason") == "rounded_short_text_without_naming":
         return f"「{label}」({size}) 是原生按钮 button，还是静态文本 text？推荐 {recommended}。"
+    if node.attrs.get("data-hmi-uncertain-reason") == "value_like_string_text":
+        return (
+            f"「{label}」({size}) 是动态文本域 string_field、符号 IO symbolic_io_field，"
+            f"还是静态文本 text？推荐 {recommended}。"
+        )
+    if node.attrs.get("data-hmi-uncertain-reason") == "value_like_datetime_text":
+        return (
+            f"「{label}」({size}) 是动态时钟/日期时间 datetime、动态文本 string_field，"
+            f"还是静态文本 text？推荐 {recommended}。"
+        )
     return (
         f"「{label}」({size}) 是数字输入框 number_field、只读数值显示 number_field:output，"
         f"还是静态文本 text？推荐 {recommended}。"
@@ -1998,12 +2355,24 @@ def map_document_to_dsl(
                 num_digits = len(re.sub(r"[^0-9.]", "", txt))
                 max_len = max(4, min(12, num_digits + 1)) if wtype == "number_field" else None
                 has_bd = bool(st.border_width and st.border_width > 0)
-                field_bg = st.bg_color if st.bg_color else ("transparent" if has_bd else "#FFFFFF")
+                is_transparent_field = bool(node.attrs.get("data-hmi-transparent-field"))
+                field_bg = st.bg_color if st.bg_color else (
+                    "transparent" if (has_bd or is_transparent_field) else "#FFFFFF"
+                )
                 field_extra: dict[str, Any] = {}
                 if wtype == "number_field":
                     raw_edit_mode = str(node.attrs.get("data-hmi-edit-mode") or "").strip()
                     if raw_edit_mode in ("Input", "InOutput", "Output"):
                         field_extra["editMode"] = raw_edit_mode
+                field_border_width = 0 if is_transparent_field else (
+                    st.border_width if st.border_width is not None else 1
+                )
+                field_border_color = st.border_color or (
+                    None if is_transparent_field else "#C5D5E2"
+                )
+                field_border_radius = 0 if is_transparent_field else (
+                    st.border_radius if st.border_radius is not None else 6
+                )
                 w = WidgetSpec(
                     type=wtype,
                     name=wname,
@@ -2016,10 +2385,10 @@ def map_document_to_dsl(
                     max_length=max_len,
                     color=st.color or "#16232E",
                     bg_color=field_bg,
-                    border_color=st.border_color or "#C5D5E2",
-                    border_width=st.border_width if st.border_width is not None else 1,
+                    border_color=field_border_color,
+                    border_width=field_border_width,
                     border_style=st.border_style,
-                    border_radius=st.border_radius if st.border_radius is not None else 6,
+                    border_radius=field_border_radius,
                     padding_x=sym_pad_x,
                     padding_left=pad_l if sym_pad_x is None else None,
                     padding_right=pad_r if sym_pad_x is None else None,
@@ -2173,7 +2542,7 @@ def map_document_to_dsl(
                     height=rh,
                     extra={"pixmapName": img_src} if img_src else {},
                 )
-            else:  # "text" (including solid-background pill/chip text) or fallback
+            elif wtype == "text":  # plain text (including solid-background pill/chip text)
                 txt = (node.text or "").strip()
                 fs = st.font_size or 13
                 t_align = st.align or "left"
@@ -2256,6 +2625,31 @@ def map_document_to_dsl(
                     font_size=fs,
                     bold=st.bold,
                     align=t_align,
+                )
+            else:
+                # Native template widget types (symbolic_io_field, table, trend_view,
+                # alarm_bar, ...).  Geometry and common visual/text/tag fields pass
+                # through; the clipboard/rebuild compiler materializes the native
+                # class from the profile's native_templates entry.
+                has_bd = bool(st.border_width and st.border_width > 0 and st.border_color)
+                w = WidgetSpec(
+                    type=wtype,
+                    name=wname,
+                    x=rx,
+                    y=ry,
+                    width=rw,
+                    height=rh,
+                    text=(node.text or "").strip() or None,
+                    color=st.color or "#16232E",
+                    bg_color=st.bg_color or "transparent",
+                    border_color=st.border_color if has_bd else None,
+                    border_width=st.border_width if has_bd else 0,
+                    border_style=st.border_style if has_bd else None,
+                    border_radius=st.border_radius,
+                    font_size=st.font_size,
+                    bold=st.bold,
+                    align=st.align,
+                    tag_id=tag_id,
                 )
 
             _emit_mapped_widget(w)
