@@ -42,6 +42,7 @@ from uuid import uuid4
 from itpeasy.qt.datastream import (
     QBrushValue,
     QColorValue,
+    WidgetProperty,
     parse_property_stream,
     read_qstring,
     read_qvariant,
@@ -53,12 +54,19 @@ from .codec import (
     NativeSqliteCodec,
     ensure_write_target_allowed,
 )
+from .connections import EngineeringDataError
 from .project.components import rewrite_screen_property, rewrite_widget_position
 from .project.errors import HmiprojProjectError
 from .serialize import (
     BIT_BUTTON_NAV_MODE,
     SerializeBridgeError,
     rewrite_widget_screen_ref,
+)
+from .tags import (
+    QVARIANT_BOOL,
+    QVARIANT_INT,
+    insert_widget_properties,
+    rewrite_widget_tag_id,
 )
 
 # ---------------------------------------------------------------------------
@@ -1130,34 +1138,94 @@ def _op_bind_control_tag(
             f"({actual})"
         )
 
+    write_tag_mode = next(
+        (prop for prop in properties if prop.key == "writeTagMode"), None
+    )
+    auto_properties: list[WidgetProperty] = []
+    if class_name == "BitButton" and data_type == TAG_TYPE_BIT:
+        if write_tag_mode is None:
+            # ITP writes a bit tag from a momentary button (mode 3).  A
+            # clipboard-pasted row can miss both carrier properties, so add
+            # them instead of forcing the user to edit the property stream.
+            # ``animated`` is only inserted when the row does not carry it
+            # already, so the stream never holds a duplicate key.
+            auto_properties = [
+                WidgetProperty("writeTagMode", QVARIANT_INT, 0, 3),
+            ]
+            if not any(prop.key == "animated" for prop in properties):
+                auto_properties.append(
+                    WidgetProperty("animated", QVARIANT_BOOL, 0, True)
+                )
+        elif (
+            isinstance(write_tag_mode.value, bool)
+            or not isinstance(write_tag_mode.value, int)
+            or write_tag_mode.value != 3
+        ):
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: control {target!r} can only "
+                f"bind a Bit tag with writeTagMode 3, but the row stores "
+                f"{write_tag_mode.value!r}; refusing to rewrite the button mode"
+            )
+
     tag_id_prop = next(
         (prop for prop in properties if prop.key == "tagId"), None
     )
-    if tag_id_prop is None:
-        raise HmiprojPatchError(
-            f"ops[{index}] bind_control_tag: control {target!r} has no 'tagId' "
-            "property to rewrite"
-        )
-    if tag_id_prop.qtype != 2:
-        raise HmiprojPatchError(
-            f"ops[{index}] bind_control_tag: control {target!r} 'tagId' has "
-            f"qtype {tag_id_prop.qtype}, expected int"
-        )
+    inserted_tag_id = tag_id_prop is None
+    old_tag_id: Any = -1
+    working_blob = blob
+    if tag_id_prop is not None:
+        if tag_id_prop.qtype != QVARIANT_INT:
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: control {target!r} 'tagId' has "
+                f"qtype {tag_id_prop.qtype}, expected int"
+            )
+        old_tag_id = tag_id_prop.value
+    else:
+        try:
+            working_blob = insert_widget_properties(
+                blob,
+                [WidgetProperty("tagId", QVARIANT_INT, 0, -1)],
+                position="tag_id",
+            )
+        except EngineeringDataError as exc:
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: {exc}"
+            ) from exc
+
+    if auto_properties:
+        try:
+            working_blob = insert_widget_properties(
+                working_blob, auto_properties, position="before_animation"
+            )
+        except EngineeringDataError as exc:
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: {exc}"
+            ) from exc
+
     try:
-        new_blob = rewrite_screen_property(blob, "tagId", tag_id, qtype=2)
-    except HmiprojProjectError as exc:
+        new_blob = rewrite_widget_tag_id(working_blob, tag_id, qt_major=4)
+    except EngineeringDataError as exc:
         raise HmiprojPatchError(
             f"ops[{index}] bind_control_tag: {exc}"
         ) from exc
     changed = new_blob != blob
     if changed:
         con.execute("UPDATE Screen SET Data=? WHERE Id=?", (new_blob, control_id))
-    old_tag_id = tag_id_prop.value
+    if inserted_tag_id:
+        summary = (
+            f"tagId inserted (-1) -> {tag_id} ({class_name} <- {tag_name!r})"
+        )
+    else:
+        summary = (
+            f"tagId {old_tag_id!r} -> {tag_id} ({class_name} <- {tag_name!r})"
+        )
+    if auto_properties:
+        summary += " (added writeTagMode=3, animated=True)"
     return _outcome(
         index=index,
         op=op["op"],
         target=target,
-        summary=f"tagId {old_tag_id!r} -> {tag_id} ({class_name} <- {tag_name!r})",
+        summary=summary,
         touched_tables=("Screen",) if changed else (),
         changed=changed,
         screen_ids=(control_id,) if changed else (),

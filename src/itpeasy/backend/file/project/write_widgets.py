@@ -13,6 +13,7 @@ from .components import (
     rewrite_group_zvalue,
     rewrite_widget_position,
 )
+from .constants import WIDGET_ID_LIMIT
 from .errors import HmiprojProjectError, ZValueAlignmentError
 
 
@@ -96,6 +97,8 @@ class _ProjectWidgetWriteMixin:
         data: bytes,
         *,
         name: str | None = None,
+        update_group: bool = True,
+        widget_id: int | None = None,
     ) -> int:
         """Insert one ``Screen`` row from already-built row bytes (Phase 16 bridge).
 
@@ -105,7 +108,12 @@ class _ProjectWidgetWriteMixin:
         ``zValue`` property it is rewritten to that id (vendor rows write
         ``zValue == Screen.Id``) before insertion.  ``name`` defaults to
         ``"{class_name}_{id}"``.  If the target screen has a ``Group`` row, the
-        new id is appended to its ``childIds``.  Returns the new ``Screen.Id``.
+        new id is appended to its ``childIds`` unless ``update_group=False``
+        (the incremental append path preserves every pre-existing row
+        byte-for-byte).  ``widget_id`` lets a caller that already allocated the
+        next per-screen id (see
+        :meth:`HmiprojProject.next_widget_id_for_screen`) use it instead of
+        the default global allocation.  Returns the new ``Screen.Id``.
         """
 
         target_id = int(screen_list_id)
@@ -118,7 +126,22 @@ class _ProjectWidgetWriteMixin:
         if not blob:
             raise HmiprojProjectError("widget data must not be empty")
 
-        new_widget_id = self._next_screen_widget_id()
+        new_widget_id = (
+            int(widget_id) if widget_id is not None else self._next_screen_widget_id()
+        )
+        if widget_id is not None:
+            if not 0 <= new_widget_id < WIDGET_ID_LIMIT:
+                raise HmiprojProjectError(
+                    f"Screen.Id={new_widget_id} is outside the widget range "
+                    f"0..{WIDGET_ID_LIMIT - 1}"
+                )
+            existing = self._query(
+                f'SELECT COUNT(*) FROM "Screen" WHERE Id = {new_widget_id}'
+            )
+            if existing and self._as_int(existing[0][0]) > 0:
+                raise HmiprojProjectError(
+                    f"Screen.Id={new_widget_id} already exists; refusing to overwrite"
+                )
         try:
             blob = rewrite_widget_zvalue(blob, float(new_widget_id), qt_major=self.qt_major)
         except SerializeBridgeError as exc:
@@ -127,7 +150,12 @@ class _ProjectWidgetWriteMixin:
             ) from exc
         new_name = name if name is not None else f"{class_name}_{new_widget_id}"
         return self._insert_widget_row(
-            target_id, new_widget_id, class_name, blob, new_name
+            target_id,
+            new_widget_id,
+            class_name,
+            blob,
+            new_name,
+            update_group=update_group,
         )
 
     def add_group_row(
@@ -187,8 +215,10 @@ class _ProjectWidgetWriteMixin:
         class_name: str,
         blob: bytes,
         name: str,
+        *,
+        update_group: bool = True,
     ) -> int:
-        """Shared insert path: write one ``Screen`` row and update Group childIds."""
+        """Shared insert path: write one ``Screen`` row and optionally update Group childIds."""
 
         target_id = int(screen_list_id)
         statements = ["BEGIN"]
@@ -198,9 +228,13 @@ class _ProjectWidgetWriteMixin:
             )
         )
 
-        group_rows = self._query(
-            "SELECT Id, Data IS NULL, hex(Data) FROM \"Screen\" "
-            f"WHERE ScreenId = {target_id} AND ClassName = 'Group' ORDER BY Id"
+        group_rows = (
+            self._query(
+                "SELECT Id, Data IS NULL, hex(Data) FROM \"Screen\" "
+                f"WHERE ScreenId = {target_id} AND ClassName = 'Group' ORDER BY Id"
+            )
+            if update_group
+            else []
         )
         if group_rows:
             group_id = self._as_int(group_rows[0][0])

@@ -308,6 +308,41 @@ def normalize_alarm_kind(kind: Any) -> str | None:
     return _ALARM_KIND_ALIASES.get(kind.strip().lower())
 
 
+def _parse_connection_driver_mode(data: dict[str, Any], name: str) -> str:
+    """Resolve ``driver_mode`` (or the ``raw_driver`` boolean alias).
+
+    ``"vendor"`` (default) keeps the strict 18-driver whitelist; ``"raw"`` is an
+    explicit opt-in for passthrough drivers such as ``EIPTagsAccess``.
+    """
+
+    mode = "vendor"
+    raw_mode = data.get("driver_mode")
+    if raw_mode is not None:
+        if not isinstance(raw_mode, str) or not raw_mode.strip():
+            raise ValueError(
+                f"ConnectionSpec {name!r} 'driver_mode' must be a non-empty string."
+            )
+        text = raw_mode.strip().lower()
+        if text in ("vendor", "raw"):
+            mode = text
+        elif text in ("passthrough", "raw_passthrough", "raw passthrough"):
+            mode = "raw"
+        else:
+            raise ValueError(
+                f"ConnectionSpec {name!r} 'driver_mode' must be 'vendor' or "
+                f"'raw' (got {raw_mode!r})."
+            )
+    raw_flag = data.get("raw_driver")
+    if raw_flag is not None:
+        if not isinstance(raw_flag, bool):
+            raise ValueError(
+                f"ConnectionSpec {name!r} 'raw_driver' must be a boolean."
+            )
+        if raw_flag:
+            mode = "raw"
+    return mode
+
+
 @dataclass(slots=True)
 class ConnectionSpec:
     """One PLC communication connection (``Connections`` table row).
@@ -318,6 +353,13 @@ class ConnectionSpec:
     that have no first-class field (``readCount``/``writeCount``/``interval``/
     ``unitId``/``responseDelay``/``resendCounts``/``commDelay``) live in
     ``params`` and are written into the Qt ``Connections.Data`` property blob.
+
+    ``driver_mode`` is ``"vendor"`` (default) for the 18 verified drivers and
+    ``"raw"`` for an explicitly opted-in passthrough connection, such as the
+    Inovance ``EIPTagsAccess`` symbolic-addressing driver.  Raw connections keep
+    the original driver string and symbolic addresses (``LREAL`` / ``REAL`` /
+    ``BOOL``) verbatim and bypass the strict PLC-address validation; unknown
+    drivers without this explicit opt-in are still rejected.
     """
 
     name: str
@@ -330,6 +372,13 @@ class ConnectionSpec:
     comment: str = ""
     enabled: bool = True
     params: dict[str, Any] = field(default_factory=dict)
+    driver_mode: str = "vendor"
+
+    @property
+    def is_raw(self) -> bool:
+        """Whether this connection uses raw (passthrough) driver addressing."""
+
+        return self.driver_mode == "raw"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ConnectionSpec":
@@ -345,13 +394,21 @@ class ConnectionSpec:
             raise ValueError(
                 f"ConnectionSpec {name!r} requires a non-empty 'driver'."
             )
-        canonical = normalize_connection_driver(driver)
-        if canonical is None:
-            supported = ", ".join(sorted(SUPPORTED_CONNECTION_DRIVERS))
-            raise ValueError(
-                f"ConnectionSpec {name!r} has unsupported driver {driver!r} "
-                f"(supported vendor drivers: {supported})."
-            )
+        driver_mode = _parse_connection_driver_mode(data, name)
+        if driver_mode == "raw":
+            # Raw/passthrough drivers keep their original vendor string: the
+            # symbolic address space (LREAL/REAL/BOOL/...) is not one of the 18
+            # verified PLC address families, so no normalization applies.
+            canonical = driver.strip()
+        else:
+            canonical = normalize_connection_driver(driver)
+            if canonical is None:
+                supported = ", ".join(sorted(SUPPORTED_CONNECTION_DRIVERS))
+                raise ValueError(
+                    f"ConnectionSpec {name!r} has unsupported driver {driver!r} "
+                    f"(supported vendor drivers: {supported}; pass "
+                    "driver_mode='raw' to opt into a passthrough driver)."
+                )
 
         def optional_int(key: str) -> int | None:
             value = data.get(key)
@@ -401,6 +458,7 @@ class ConnectionSpec:
             comment=comment,
             enabled=raw_enabled,
             params=dict(raw_params),
+            driver_mode=driver_mode,
         )
 
     def to_dict(self) -> dict[str, Any]:

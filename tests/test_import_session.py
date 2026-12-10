@@ -150,6 +150,161 @@ def _sample_ardot_styles() -> list[dict[str, Any]]:
     ]
 
 
+def _page_frame(
+    node_id: str,
+    name: str,
+    width: int,
+    height: int,
+    texts: list[str],
+    *,
+    x: int = 0,
+    y: int = 0,
+) -> dict[str, Any]:
+    """Build one Ardot page ``FRAME`` with plain text children."""
+    return {
+        "id": node_id,
+        "name": name,
+        "type": "FRAME",
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "fills": [{"type": "SOLID", "color": {"r": 0.93, "g": 0.95, "b": 0.97}, "opacity": 1.0}],
+        "children": [
+            {
+                "id": f"{node_id};t{idx}",
+                "name": f"text_{idx}",
+                "type": "TEXT",
+                "x": 40,
+                "y": 40 + idx * 40,
+                "width": 200,
+                "height": 32,
+                "characters": text,
+                "fontSize": 16,
+                "fills": [{"type": "SOLID", "color": {"r": 0.08, "g": 0.16, "b": 0.24}, "opacity": 1.0}],
+            }
+            for idx, text in enumerate(texts)
+        ],
+    }
+
+
+def _page_tree(page_frames: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "id": "0:0",
+        "name": "整份设计文件",
+        "type": "PAGE",
+        "children": page_frames,
+    }
+
+
+class TestPageSelectionGate(unittest.TestCase):
+    """Multi-page Ardot roots must ask the user to pick one page before importing."""
+
+    @staticmethod
+    def _multi_page_tree() -> dict[str, Any]:
+        # Real Ardot files lay pages out side by side, so their boxes never overlap.
+        return _page_tree(
+            [
+                _page_frame("3:809", "主画面", 1024, 768, ["产线总览"], x=0, y=0),
+                _page_frame("3:900", "参数页", 800, 480, ["参数设置", "报警记录"], x=1200, y=0),
+            ]
+        )
+
+    @staticmethod
+    def _start(mgr: ImportSessionManager, node_id: str = "0%3A0") -> str:
+        return mgr.start(
+            source="ardot",
+            file_url=f"https://ardot.tencent.com/file/693499159567438?node_id={node_id}",
+            canvas="1024x768",
+        )["session_id"]
+
+    def test_multi_page_root_requires_page_selection(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_pagegate_") as tmp:
+            mgr = ImportSessionManager(base_dir=Path(tmp))
+            sid = self._start(mgr)
+
+            gate = mgr.submit(sid, "tree", data=self._multi_page_tree())
+
+            self.assertFalse(gate["ok"])
+            self.assertTrue(gate["needs_user_input"])
+            self.assertEqual(gate["error_code"], "PAGE_SELECTION_REQUIRED")
+            self.assertEqual(gate["tree_root"], {"id": "0:0", "name": "整份设计文件", "type": "PAGE"})
+            self.assertEqual(
+                gate["page_candidates"],
+                [
+                    {"id": "3:809", "name": "主画面", "width": 1024.0, "height": 768.0, "child_count": 1},
+                    {"id": "3:900", "name": "参数页", "width": 800.0, "height": 480.0, "child_count": 2},
+                ],
+            )
+            self.assertIn("确认", gate["question"])
+            self.assertIn("visible page container", gate["error"])
+
+            answer = gate["how_to_answer"]
+            self.assertEqual(answer["tool"], "itp_import_session")
+            self.assertEqual(
+                answer["arguments"],
+                {
+                    "action": "start",
+                    "source": "ardot",
+                    "file_url": "https://ardot.tencent.com/file/693499159567438?node_id=0%3A0",
+                    "node_id": "<page_frame_id>",
+                    "canvas": "1024x768",
+                },
+            )
+            self.assertTrue(Path(gate["staged_tree_path"]).is_file())
+
+            # The full-file tree must NOT register as the session 'tree' artifact.
+            status = mgr.status(sid)
+            self.assertNotIn("tree", status["collected_artifacts"])
+            self.assertFalse(status["ready_to_compile"])
+            self.assertTrue(any(item.startswith("tree") for item in status["missing_requirements"]))
+
+    def test_multi_page_tree_keeps_compile_blocked(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_pagegate_compile_") as tmp:
+            mgr = ImportSessionManager(base_dir=Path(tmp))
+            sid = self._start(mgr)
+            mgr.submit(sid, "tree", data=self._multi_page_tree())
+
+            blocked = mgr.compile(sid)
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["error_code"], "INCOMPLETE_SESSION")
+            self.assertFalse(blocked["ready_to_compile"])
+            self.assertEqual(blocked["next_required_call"]["step"], "fetch_tree")
+
+    def test_target_page_node_id_imports_normally(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_pagegate_target_") as tmp:
+            mgr = ImportSessionManager(base_dir=Path(tmp))
+            sid = self._start(mgr, node_id="3%3A809")
+            page = _page_frame("3:809", "主画面", 1024, 768, ["产线总览"])
+
+            submitted = mgr.submit(sid, "tree", data=page)
+            self.assertTrue(submitted["ok"])
+            self.assertNotEqual(submitted.get("error_code"), "PAGE_SELECTION_REQUIRED")
+            self.assertEqual(submitted["submitted"], "tree")
+
+            layout = [
+                {"id": "3:809", "x": 0, "y": 0, "width": 1024, "height": 768},
+                {"id": "3:809;t0", "x": 40, "y": 40, "width": 200, "height": 32},
+            ]
+            mgr.submit(sid, "layout", data=layout)
+            ready = mgr.submit(sid, "visual_props", data=[])
+            self.assertTrue(ready["ready_to_compile"])
+
+            compiled = mgr.compile(sid, accept_defaults=True)
+            self.assertTrue(compiled["ok"], compiled.get("error"))
+
+    def test_single_page_page_root_does_not_gate(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_pagegate_single_") as tmp:
+            mgr = ImportSessionManager(base_dir=Path(tmp))
+            sid = self._start(mgr)
+            single = _page_tree([_page_frame("3:809", "主画面", 1024, 768, ["产线总览"])])
+
+            submitted = mgr.submit(sid, "tree", data=single)
+            self.assertTrue(submitted["ok"])
+            self.assertNotEqual(submitted.get("error_code"), "PAGE_SELECTION_REQUIRED")
+            self.assertEqual(submitted["pending_layout_ids"], ["3:809"])
+
+
 class TestImportSessionStateMachine(unittest.TestCase):
     def test_ardot_guided_loop_with_truncation_and_styles(self) -> None:
         with tempfile.TemporaryDirectory(prefix="itpeasy_impsess_") as tmp:

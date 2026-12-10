@@ -7,6 +7,7 @@ from ctypes import wintypes
 from dataclasses import asdict, dataclass
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from itpeasy.version.detector import detect_running_itp_processes
@@ -215,6 +216,100 @@ def find_itp_windows(
         reverse=True,
     )
     return candidates
+
+
+def find_project_windows(project_path: str | Path) -> list[WindowInfo]:
+    """Return visible InoTouchPad windows whose title names ``project_path``.
+
+    Titles look like ``D:/work/proj.hmiproj-IT7150E(1024x768)``.  Match the
+    normalized full path first; fall back to the file name so a relocated
+    copy is still recognized.  Multiple windows with the same file name are
+    returned as-is so the caller can refuse to guess which one to close.
+    """
+    target = Path(str(project_path))
+    full = str(target).replace("\\", "/").casefold()
+    name = target.name.casefold()
+    matches: list[WindowInfo] = []
+    for win in find_itp_windows():
+        title = win.title.replace("\\", "/").casefold()
+        if full and full in title:
+            matches.append(win)
+        elif name and name in title:
+            matches.append(win)
+    return matches
+
+
+def is_pid_alive(pid: int) -> bool:
+    """Return True while the process is still running."""
+    if sys.platform != "win32" or not pid:
+        return False
+    kernel32 = ctypes.windll.kernel32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return False
+    try:
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def find_process_dialogs(
+    pid: int,
+    *,
+    main_hwnd: int | None = None,
+    max_width: int = 900,
+    max_height: int = 600,
+) -> list[dict[str, Any]]:
+    """Return small visible Qt dialogs owned by ``pid`` (save/confirm prompts)."""
+    if sys.platform != "win32" or not pid:
+        return []
+    user32 = _get_user32()
+    results: list[dict[str, Any]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def _callback(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        if main_hwnd is not None and int(hwnd) == int(main_hwnd):
+            return True
+        owner_pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+        if int(owner_pid.value) != int(pid):
+            return True
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width <= 0 or height <= 0 or width > max_width or height > max_height:
+            return True
+        title_len = user32.GetWindowTextLengthW(hwnd)
+        title = ctypes.create_unicode_buffer(title_len + 1)
+        user32.GetWindowTextW(hwnd, title, title_len + 1)
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls, 256)
+        results.append(
+            {
+                "hwnd": int(hwnd),
+                "pid": int(pid),
+                "title": title.value,
+                "class_name": cls.value,
+                "rect": (
+                    int(rect.left),
+                    int(rect.top),
+                    int(rect.right),
+                    int(rect.bottom),
+                ),
+                "enabled": bool(user32.IsWindowEnabled(hwnd)),
+            }
+        )
+        return True
+
+    user32.EnumWindows(_callback, 0)
+    return results
 
 
 def get_window_title(hwnd: int) -> str:

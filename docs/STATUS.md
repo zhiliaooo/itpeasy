@@ -1,10 +1,10 @@
-# itpeasy 现状（v0.7.4，2026-12-10）
+# itpeasy 现状（v0.7.5，2026-12-10）
 
 > 一页式项目现状说明。架构边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，版本与控件兼容矩阵见 [`COMPATIBILITY.md`](COMPATIBILITY.md)，版本变更见 [`../CHANGELOG.md`](../CHANGELOG.md)，测试分组见 [`../tests/README.md`](../tests/README.md)。
 
 ## 1. 架构边界：一份 DSL，两个执行后端，统一应用层
 
-**DSL 只有一份（Canonical HMI DSL v1.0）；执行后端有两个：离线 `.hmiproj` 文件后端与在线 Qt 剪贴板/桌面桥后端；对外唯一产品形态为客户端无关的 MCP Server（27 Tools + 4 Resources）+ Agent Skill。**
+**DSL 只有一份（Canonical HMI DSL v1.0）；执行后端有两个：离线 `.hmiproj` 文件后端与在线 Qt 剪贴板/桌面桥后端；对外唯一产品形态为客户端无关的 MCP Server（29 Tools + 4 Resources）+ Agent Skill。**
 
 ```text
                      自然语言 / 外部设计稿（Ardot / 位图截图 / Figma / Stitch / HTML）
@@ -24,7 +24,7 @@
                                   ╲         ╱
                  runtime/（隐形编译/模拟器验收 + 串行桌面控制）
                                        │
-                 mcp_server/（27 Tools + 4 Resources） / bridge/ / cli.py
+                 mcp_server/（29 Tools + 4 Resources） / bridge/ / cli.py
 ```
 
 | 层 | 核心职责 |
@@ -36,7 +36,7 @@
 | `src/itpeasy/backend/clipboard/` | 大端序 Qt 4.8.6 剪贴板编译器、`whitebox_props.py`、`whitebox_charts.py` |
 | `src/itpeasy/importers/` | 7 阶段确定性导入流水线 + 客户端无关引导状态机 `session.py`（`ArdotSessionAdapter` + `ImageSessionAdapter` 位图量尺/裁片/像素 Diff 门禁） |
 | `src/itpeasy/runtime/` | 串行桌面控制器（`_lock`）、Win32 窗口/焦点/UIPI/项目树 OCR、`simulator.py`（隐形桌面 `InoTouchPad.exe` `F5` 自动编译、`UserScripts.js` 审计、`HMISimulator.exe` 截屏与点击交互验收） |
-| `src/itpeasy/mcp_server/`、`bridge/`、`cli.py` | 客户端无关 Stdio MCP 服务端（27 Tools + 4 Resources）、本地回环 HTTP/MCP 桌面桥与毛玻璃 HUD、极简 CLI（`mcp` / `bridge` / `doctor`） |
+| `src/itpeasy/mcp_server/`、`bridge/`、`cli.py` | 客户端无关 Stdio MCP 服务端（29 Tools + 4 Resources）、本地回环 HTTP/MCP 桌面桥与毛玻璃 HUD、极简 CLI（`mcp` / `bridge` / `doctor`） |
 
 ## 2. 版本里程碑
 
@@ -51,6 +51,7 @@
 | **v0.7.2** | 通用「图片 → HMI」步进状态机 **`itp_import_session(source="image")`**（非标分辨率确认门禁、分栏/侧边栏量尺刻度图、黑边裁除与异比例防畸变、Logo/P&ID 无损裁片自动转原生 `GraphicsView`、无头 Edge 像素 Diff 硬门禁与三联热力图）、离线圆角/边框文本展开、HTML 混合文本/Flex 居中/按钮/数值域增强、`HMIRuntime` 任意分辨率精准选窗 | ✅ 已发布 |
 | **v0.7.3** | 控件类型不确定时的**用户确认门禁**（`WIDGET_TYPE_CONFIRMATION_REQUIRED` 返回 + `questions[]` + `submit(artifact="decisions")` / `accept_defaults`）、小徽标内文字对称居中、匿名 `+/-` 步进/选项行/数值框语义分类 | ✅ 已发布 |
 | **v0.7.4** | 原生控件 decision 白名单对齐 **59 类**与 native 直出（`symbolic_io_field`/`table`/`trend_view` 等）、透明无边框数值/字符/时间字段识别与确认门禁、公开仓增量发布 | ✅ 已发布 |
+| **v0.7.5** | 已有工程增量追加 **`itp_hmiproj_append`**、EIPTagsAccess raw 驱动透传、patch 自动补 `tagId`/位写模式、导出名对齐 `Screen.Name`、多页 PAGE 选页门禁、rebuild 部分 spec 安全门禁、UIPI 结构化建议、ITP 占用防护与 **`itp_close_itp`** 一键保存关闭 | ✅ 已发布 |
 
 ## 3. 双后端能力对比摘要
 

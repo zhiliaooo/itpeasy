@@ -413,23 +413,58 @@ def parse_point_table(
 
     # 1. Validate connections and build driver lookup.
     drivers: dict[str, str] = {}
+    raw_connection_names: set[str] = set()
+    existing_drivers: dict[str, str] = {}
     if existing_connections:
         for cname, drv in existing_connections.items():
+            if not isinstance(drv, str) or not drv.strip():
+                continue
+            name = str(cname)
+            existing_drivers[name] = drv.strip()
             canon = normalize_connection_driver(drv)
             if canon:
-                drivers[cname] = canon
+                drivers[name] = canon
+            else:
+                # The connection exists in the target .hmiproj with a driver
+                # outside the 18 verified families (e.g. EIPTagsAccess).  Keep
+                # the original driver so tag references resolve and symbolic
+                # addresses are passed through verbatim.
+                drivers[name] = drv.strip()
+                raw_connection_names.add(name)
 
     validated_connections: list[dict[str, Any]] = []
     seen_conns: set[str] = set()
     for idx, item in enumerate(raw_connections):
+        payload: Any = item
+        existing_driver: str | None = None
+        if isinstance(item, dict):
+            payload = dict(item)
+            conn_name = str(payload.get("name") or "").strip()
+            existing_driver = existing_drivers.get(conn_name)
+            if existing_driver is not None:
+                declared = payload.get("driver")
+                if not isinstance(declared, str) or not declared.strip():
+                    payload["driver"] = existing_driver
+                if normalize_connection_driver(existing_driver) is None:
+                    payload.setdefault("driver_mode", "raw")
         try:
-            conn_spec = ConnectionSpec.from_dict(item)
+            conn_spec = ConnectionSpec.from_dict(payload)
         except ValueError as exc:
             raise PointTableError(f"connections[{idx}]: {exc}") from exc
         if conn_spec.name in seen_conns:
             raise PointTableError(f"duplicate connection name {conn_spec.name!r}")
         seen_conns.add(conn_spec.name)
         drivers[conn_spec.name] = conn_spec.driver
+        if conn_spec.driver_mode == "raw":
+            raw_connection_names.add(conn_spec.name)
+        # A raw row that already exists in the project is authoritative and is
+        # not rewritten: the file-backend connection writer only handles the 18
+        # verified drivers.
+        if (
+            existing_driver is not None
+            and normalize_connection_driver(existing_driver) is None
+        ):
+            continue
         validated_connections.append(conn_spec.to_dict())
 
     # 2. Validate points (type, address per driver, role vs read-only input, uniqueness).
@@ -479,30 +514,43 @@ def parse_point_table(
                 raise PointTableError(
                     f"external PLC point {tag_spec.name!r} requires a non-empty 'address'"
                 )
-            try:
-                norm = validate_and_normalize_plc_address(
-                    driver,
-                    tag_spec.data_type,
-                    tag_spec.address,
-                    address_base=tag_spec.address_base,
-                )
-            except PlcAddressError as exc:
-                raise PointTableError(f"point {tag_spec.name!r}: {exc}") from exc
+            if tag_spec.connection in raw_connection_names:
+                # Raw passthrough connection: the symbolic address (LREAL /
+                # REAL / BOOL / ...) is kept verbatim; only duplicate detection
+                # applies.
+                addr_key = (tag_spec.connection, tag_spec.address)
+                if addr_key in seen_plc_addrs:
+                    raise PointTableError(
+                        f"duplicate PLC address {tag_spec.address!r} on connection "
+                        f"{tag_spec.connection!r} (points {seen_plc_addrs[addr_key]!r} "
+                        f"and {tag_spec.name!r})"
+                    )
+                seen_plc_addrs[addr_key] = tag_spec.name
+            else:
+                try:
+                    norm = validate_and_normalize_plc_address(
+                        driver,
+                        tag_spec.data_type,
+                        tag_spec.address,
+                        address_base=tag_spec.address_base,
+                    )
+                except PlcAddressError as exc:
+                    raise PointTableError(f"point {tag_spec.name!r}: {exc}") from exc
 
-            if role in ("command", "setpoint") and norm.is_input_only:
-                raise PointTableError(
-                    f"read-only PLC input address {norm.saved_address!r} ({driver}) "
-                    f"cannot be used for {role!r} point {tag_spec.name!r}"
-                )
-            addr_key = (tag_spec.connection, norm.saved_address)
-            if addr_key in seen_plc_addrs:
-                raise PointTableError(
-                    f"duplicate PLC address {norm.saved_address!r} on connection "
-                    f"{tag_spec.connection!r} (points {seen_plc_addrs[addr_key]!r} and {tag_spec.name!r})"
-                )
-            seen_plc_addrs[addr_key] = tag_spec.name
-            tag_spec.address = norm.saved_address
-            tag_spec.address_base = 10  # already normalized to decimal vendor form
+                if role in ("command", "setpoint") and norm.is_input_only:
+                    raise PointTableError(
+                        f"read-only PLC input address {norm.saved_address!r} ({driver}) "
+                        f"cannot be used for {role!r} point {tag_spec.name!r}"
+                    )
+                addr_key = (tag_spec.connection, norm.saved_address)
+                if addr_key in seen_plc_addrs:
+                    raise PointTableError(
+                        f"duplicate PLC address {norm.saved_address!r} on connection "
+                        f"{tag_spec.connection!r} (points {seen_plc_addrs[addr_key]!r} and {tag_spec.name!r})"
+                    )
+                seen_plc_addrs[addr_key] = tag_spec.name
+                tag_spec.address = norm.saved_address
+                tag_spec.address_base = 10  # already normalized to decimal vendor form
 
         if tag_spec.data_type == "String":
             if tag_spec.length is None:

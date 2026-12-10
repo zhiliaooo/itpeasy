@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from itpeasy.hmiproj import (  # noqa: E402
     HmiprojProject,
+    HmiprojRebuildError,
     HmiprojWriteBatch,
     NativeSqliteCodec,
     build_minimal_screen_data,
@@ -2078,6 +2079,151 @@ class TestWriteBatchEquivalence(unittest.TestCase):
 
 
 @unittest.skipUnless(INTEGRATION_READY, "vendor DLL / demo / v5 sample not in place")
+class TestPartialSpecGuard(unittest.TestCase):
+    """v0.7.5 D1: a source-mode spec must not silently clear unlisted screens.
+
+    The plain seed carries two normal screens (ids 1, 2) and one template
+    (``-40001``); the full export lists all three.  Trimming the spec to one
+    normal screen reproduces the "append a screen to a real project" attempt
+    whose clear pass used to wipe the other rows.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = Path(self.tmp.name)
+        self.codec = _PlainSqliteCodec()
+        self.addCleanup(self.codec.close)
+
+        self.source = self.work / "guard_base" / "plain.hmiproj"
+        self.source.parent.mkdir(parents=True)
+        _seed_plain_project(self.source)
+        # Widgets are irrelevant to the guard; dropping the Screen rows keeps
+        # the exported spec minimal and the rebuild free of copy noise.
+        connection = sqlite3.connect(self.source)
+        try:
+            connection.execute('DELETE FROM "Screen"')
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.exporter = HmiprojExporter(codec=self.codec)
+        self.full_spec_path = _export_with_sidecar(
+            self.exporter, self.source, self.work / "full_spec.json"
+        )
+        self.full_spec = json.loads(
+            self.full_spec_path.read_text(encoding="utf-8")
+        )
+
+    def _write_spec(self, spec: dict, label: str) -> Path:
+        path = self.work / f"{label}.json"
+        path.write_text(
+            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        Path(str(path) + ".provenance.json").write_text(
+            Path(str(self.full_spec_path) + ".provenance.json").read_text(
+                encoding="utf-8"
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def _spec_with(self, keep_ids: set[int], label: str) -> Path:
+        spec = copy.deepcopy(self.full_spec)
+        for collection in (
+            "templates",
+            "screen_in_screens",
+            "popups",
+            "keyboards",
+            "screens",
+        ):
+            spec[collection] = [
+                entry
+                for entry in spec.get(collection) or []
+                if int(entry.get("screen_id", -99999)) in keep_ids
+            ]
+        kept = [
+            entry["screen_name"]
+            for collection in ("templates", "popups", "screens")
+            for entry in spec.get(collection) or []
+            if entry.get("screen_name")
+        ]
+        spec["start_screen"] = kept[0] if kept else None
+        return self._write_spec(spec, label)
+
+    def test_partial_source_spec_is_refused_with_counts(self) -> None:
+        spec_path = self._spec_with({1}, "partial")
+        out_dir = self.work / "refused_out"
+        with self.assertRaises(HmiprojRebuildError) as ctx:
+            rebuild_from_spec(spec_path, self.source, out_dir, codec=self.codec)
+        message = str(ctx.exception)
+        # 1 of 3 base screens listed; ids 2 (normal) and -40001 (template).
+        self.assertIn("1/3", message)
+        self.assertIn("2 screen(s)", message)
+        self.assertIn("-40001", message)
+        self.assertIn("allow_partial=True", message)
+        # The refusal happens before the copy: no output project was produced.
+        self.assertFalse(out_dir.exists())
+        self.assertFalse((out_dir / self.source.name).exists())
+
+    def test_allow_partial_keeps_legacy_clear_behaviour(self) -> None:
+        spec_path = self._spec_with({1}, "partial_opt_in")
+        result = rebuild_from_spec(
+            spec_path,
+            self.source,
+            self.work / "opt_in_out",
+            codec=self.codec,
+            allow_partial=True,
+        )
+        self.assertTrue(result.integrity_ok)
+        self.assertEqual(result.screens_created, 1)
+        self.assertEqual(set(result.cleared_screen_ids), {1, 2, -40001})
+        self.assertEqual(result.preserved_screen_ids, ())
+        # Only the rebuilt normal screen survives in the positive segment; the
+        # unlisted normal screen and the template were cleared as before.
+        self.assertEqual(
+            self.codec.query(
+                result.out_project,
+                'SELECT Id, Name FROM "ScreenList" '
+                "WHERE FolderId = -1 AND Id > 0 ORDER BY Id",
+            ),
+            [["1", "old_screen"]],
+        )
+        self.assertEqual(
+            self.codec.query(
+                result.out_project,
+                'SELECT Id FROM "ScreenList" WHERE Id IN (-40001, 2)',
+            ),
+            [],
+        )
+
+    def test_complete_spec_is_unaffected(self) -> None:
+        result = rebuild_from_spec(
+            self.full_spec_path,
+            self.source,
+            self.work / "full_out",
+            codec=self.codec,
+        )
+        self.assertTrue(result.integrity_ok)
+        self.assertEqual(result.screens_created, 3)
+        self.assertEqual(set(result.cleared_screen_ids), {1, 2, -40001})
+
+    def test_compiled_no_source_rebuild_is_not_gated(self) -> None:
+        # ``--no-source`` intentionally builds a new project on a template
+        # base, so omitting the base's template is not data loss.
+        spec_path = self._spec_with({1, 2}, "no_source")
+        result = rebuild_from_spec(
+            spec_path,
+            None,
+            self.work / "no_source_out",
+            base_project=self.source,
+            codec=self.codec,
+        )
+        self.assertTrue(result.integrity_ok)
+        self.assertEqual(result.screens_created, 2)
+        self.assertIn(-40001, result.cleared_screen_ids)
+
+
 class TestPreservedScreenKinds(unittest.TestCase):
     """Phase 22: picture-in-picture / keyboard rows survive the clear pass."""
 

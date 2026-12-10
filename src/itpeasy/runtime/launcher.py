@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
@@ -14,6 +15,77 @@ from typing import Any
 from itpeasy.version.detector import detect_registry_versions
 
 SW_SHOWNORMAL = 1
+
+UIPI_ERROR_CODE = "UIPI_PRIVILEGE_MISMATCH"
+UIPI_PRIVILEGE_MISMATCH_MESSAGE = (
+    "UIPI privilege mismatch: InoTouchPad is running with higher privileges than Bridge. "
+    "Relaunch Bridge as Administrator for automated Ctrl+V."
+)
+
+
+def _window_can_control(window: Any) -> bool | None:
+    """Read ``can_control`` from a WindowInfo, a window dict, or a plain bool."""
+    if isinstance(window, bool):
+        return window
+    if window is None:
+        return None
+    if isinstance(window, Mapping):
+        value = window.get("can_control")
+    else:
+        value = getattr(window, "can_control", None)
+    return None if value is None else bool(value)
+
+
+def uipi_recovery_guidance(
+    window: Any = None,
+    *,
+    project_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Build structured recovery guidance when UIPI blocks automated Ctrl+V.
+
+    ``window`` accepts a :class:`~itpeasy.runtime.window.WindowInfo`, a window
+    dict (as returned by routing / MCP JSON), or a plain ``bool``.  A controllable
+    window returns ``{"ok": True, ...}``; ``can_control=False`` returns the
+    ``UIPI_PRIVILEGE_MISMATCH`` diagnostic with actionable recommendations.
+    This helper is pure and never touches a real InoTouchPad process.
+    """
+    can_control = _window_can_control(window)
+    if can_control is not False:
+        return {
+            "ok": True,
+            "can_control": can_control,
+            "error_code": None,
+            "error": None,
+            "recommendations": [],
+        }
+
+    launch_arguments: dict[str, Any] = {}
+    if project_path is not None and str(project_path).strip():
+        launch_arguments["project_path"] = str(project_path)
+
+    return {
+        "ok": False,
+        "can_control": False,
+        "error_code": UIPI_ERROR_CODE,
+        "error": UIPI_PRIVILEGE_MISMATCH_MESSAGE,
+        "recommendations": [
+            {
+                "action": "relaunch_itp_non_elevated",
+                "tool": "itp_launch_itp",
+                "arguments": launch_arguments,
+                "note": "以 RunAsInvoker 重启 InoTouchPad，避免提权窗口",
+            },
+            {
+                "action": "install_bridge",
+                "command": "itpeasy bridge install",
+                "note": "安装 UIAccess 宿主后可跨完整性级别自动化",
+            },
+            {
+                "action": "clipboard_only",
+                "note": "先用 clipboard_only 由用户手动 Ctrl+V",
+            },
+        ],
+    }
 
 
 def find_itp_executable(explicit_exe: str | Path | None = None) -> Path | None:
@@ -290,9 +362,12 @@ def inspect_compile_artifacts(project_dir: Path) -> CompileArtifactsStatus:
 
 __all__ = [
     "CompileArtifactsStatus",
+    "UIPI_ERROR_CODE",
+    "UIPI_PRIVILEGE_MISMATCH_MESSAGE",
     "find_itp_executable",
     "find_simulator_executable",
     "inspect_compile_artifacts",
     "launch_itp_non_elevated",
     "launch_itp_process",
+    "uipi_recovery_guidance",
 ]

@@ -134,6 +134,50 @@ class _ProjectReadMixin:
         )
         return (rows[0][0] or "") if rows else ""
 
+    def screen_list_ids_by_name(self, name: str) -> list[int]:
+        """Return every ``ScreenList.Id`` whose ``Name`` equals ``name``."""
+
+        if not isinstance(name, str) or not name:
+            return []
+        literal = self._text_literal(name)
+        rows = self._query(
+            f'SELECT Id FROM "ScreenList" WHERE Name = {literal} ORDER BY Id'
+        )
+        return [self._as_int(row[0]) for row in rows]
+
+    def tag_ids_by_name(self) -> dict[str, int]:
+        """Return ``Tags.Name -> Tags.Id`` for the project's positive tag rows."""
+
+        rows = self._query('SELECT Id, Name FROM "Tags" WHERE Id > 0 ORDER BY Id')
+        return {
+            row[1]: self._as_int(row[0])
+            for row in rows
+            if row[1] is not None and row[1] != ""
+        }
+
+    def next_widget_id_for_screen(self, screen_list_id: int) -> int:
+        """Allocate the next ``Screen.Id`` for an append into one screen.
+
+        The vendor database keys ``Screen`` by the global ``Id``, so a
+        per-screen ``MAX(Id) + 1`` alone can collide with another screen's
+        rows.  The safe allocation is therefore ``MAX(global, screen) + 1``
+        inside the normal widget range; the screen's own maximum is what the
+        append ordering expects, and the global maximum keeps ids unique.
+        """
+
+        rows = self._query(
+            f'SELECT MAX(Id) FROM "Screen" WHERE ScreenId = {int(screen_list_id)} '
+            f"AND Id >= 0 AND Id < {WIDGET_ID_LIMIT}"
+        )
+        screen_max = self._as_int(rows[0][0], default=-1) if rows else -1
+        global_next = self._next_screen_widget_id()
+        new_id = max(global_next, screen_max + 1)
+        if new_id >= WIDGET_ID_LIMIT:
+            raise HmiprojProjectError(
+                f"no free Screen.Id below the system range {WIDGET_ID_LIMIT}"
+            )
+        return new_id
+
     # -- helpers ------------------------------------------------------------
 
     def _query(self, sql: str) -> list[list[str | None]]:

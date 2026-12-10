@@ -24,13 +24,13 @@
 
 ```powershell
 # 方式 A：在线一键安装 / 升级最新版（pip）
-pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.4/itpeasy-0.7.4-py3-none-any.whl
+pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.5/itpeasy-0.7.5-py3-none-any.whl
 
 # 方式 B：用 uv 安装为全局命令行工具
-uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.4/itpeasy-0.7.4-py3-none-any.whl
+uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.5/itpeasy-0.7.5-py3-none-any.whl
 
 # 方式 C：内网/离线电脑（提前下载 .whl 后拷贝安装，无需联网）
-pip install --no-deps .\itpeasy-0.7.4-py3-none-any.whl
+pip install --no-deps .\itpeasy-0.7.5-py3-none-any.whl
 
 # 方式 D：从源码仓库安装（开发者；如需多页工程树 OCR 可加装 ".[ocr]"）
 pip install .
@@ -105,7 +105,7 @@ itpeasy doctor --json
 
 ---
 
-## 核心能力一览（共 27 个 MCP 工具）
+## 核心能力一览（共 29 个 MCP 工具）
 
 ### 离线工程、设计稿导入与元数据工具（零权限、无需打开 ITP）
 | MCP 工具 | 用途 |
@@ -117,6 +117,7 @@ itpeasy doctor --json
 | `itp_hmiproj_info` | 只读查看加密 `.hmiproj` 工程摘要与 5 类画面清单 |
 | `itp_hmiproj_export` | 将已有 `.hmiproj` 工程无损导出为标准 DSL JSON（含 PLC 连接/变量/报警类/报警）与 `.provenance.json` |
 | `itp_hmiproj_patch` | 对已有 `.hmiproj` 执行局部无损补丁（控件文本/位置、画面属性、连接 IP、变量与事件绑定），未命中数据逐字节不变 |
+| `itp_hmiproj_append` | **向已有 `.hmiproj` 增量追加普通画面或控件**（旧行逐字节不变、自动 i18n/图片/导航解析/标签绑定，失败不留半成品） |
 | `itp_hmiproj_rebuild` | 有源保真或无源编译重建 `.hmiproj` 副本（自动同步多页 `i18n`、报警类、图片资产与 QSS，默认拦截 13 类崩溃控件） |
 | `itp_hmiproj_verify` | 后台隐形桌面非提权自动 `F5` 编译 + `UserScripts.js` 审计 + `HMISimulator` 截屏与点击交互验收（不抢前台焦点） |
 | `itp_hmiproj_configure` | 一站式读写工程子系统：脚本/调度器、数据日志/报警日志、趋势通道、配方与 MQTT |
@@ -134,6 +135,7 @@ itpeasy doctor --json
 | `itp_apply_screen` / `itp_apply_project` | 编译 Qt 4.8.6 剪贴板并自动聚焦、粘贴、多页编排与截图视觉验收 |
 | `itp_list_screens` / `itp_open_screen` | 读取/打开当前 ITP 工程树中的普通画面、弹窗与模板 |
 | `itp_focus_window` / `itp_capture_canvas` / `itp_undo` | 聚焦窗口、截取画布 PNG、`Ctrl+Z` 撤销 |
+| `itp_close_itp` | **保存并关闭指定 `.hmiproj` 对应的 InoTouchPad 窗口**（按窗口标题精确匹配、处理保存确认框、验证进程退出；UIPI 不匹配时返回恢复建议） |
 | `itp_inspect_clipboard` / `itp_probe_clipboard_version` | 解析实时剪贴板并针对新版本 ITP 生成兼容性差异报告 |
 
 ### 内置 MCP Resources

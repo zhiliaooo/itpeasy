@@ -18,7 +18,7 @@
   - `src/itpeasy/backend/clipboard/`：Qt payload 编译器与白盒属性/图表编解码（历史 `itpeasy.dsl.compiler` 仅为兼容 shim）。
 - **桌面运行期（`src/itpeasy/runtime/`）**：`BridgeController` 统一串行锁（`_lock`）、窗口/焦点/UIPI 检查、剪贴板写入、项目树 OCR、粘贴、截图、撤销，以及 `simulator.py`（隐形桌面 `F5` 编译、`UserScripts.js` 审计与 `HMISimulator` 截屏/点击验收；历史 `itpeasy.bridge.automation` 仅为兼容 shim）。
 - **传输层**：
-  - `src/itpeasy/mcp_server/server.py`：主产品入口（Stdio JSON-RPC 2.0 MCP，27 个 Tools + 4 个 Resources + 按需代理至 Desktop Bridge）。
+  - `src/itpeasy/mcp_server/server.py`：主产品入口（Stdio JSON-RPC 2.0 MCP，29 个 Tools + 4 个 Resources + 按需代理至 Desktop Bridge）。
   - `src/itpeasy/bridge/server.py`：本地回环 HTTP / Streamable `/mcp` 守护 + 透明毛玻璃 HUD；`/api/click` 与 `/api/keys` 默认 `403` 关闭（需 `--enable-debug-input`）。
   - `src/itpeasy/cli.py`：极简进程入口，仅暴露 `mcp`、`bridge`（`run|install|uninstall|status|start|stop`）与 `doctor`。
 - **路径与配置（`src/itpeasy/paths.py`、`src/itpeasy/config.py`）**：运行期截图、日志、桥接缓存、导入会话与本地配置默认落盘到 `%LOCALAPPDATA%\itpeasy\`（支持 `ITP_DATA_DIR` / `ITP_CONFIG_PATH`）。`.hmiproj` 基线编解码密钥内置于 `codec.py`（不对外部用户暴露独立环境变量或配置项），合规与厂商协议风险已在 `README.md` 明示。

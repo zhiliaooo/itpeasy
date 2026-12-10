@@ -1074,6 +1074,284 @@ class TestBindControlTag(_FixtureCase):
             )
 
 
+class TestBindControlTagAutoFill(_FixtureCase):
+    """``bind_control_tag``补齐剪贴板粘贴行缺失的绑定属性。"""
+
+    def _insert_control(
+        self,
+        row_id: int,
+        screen_id: int,
+        name: str,
+        class_name: str,
+        data: bytes,
+    ) -> None:
+        with _open_db(self.src) as con:
+            con.execute(
+                "INSERT INTO Screen(Id, ScreenId, Name, ClassName, Data) "
+                "VALUES(?,?,?,?,?)",
+                (row_id, screen_id, name, class_name, data),
+            )
+            con.commit()
+
+    def _screen_bytes(self, row_id: int) -> bytes:
+        with _open_db(self.src) as con:
+            return bytes(
+                con.execute(
+                    "SELECT Data FROM Screen WHERE Id=?", (row_id,)
+                ).fetchone()[0]
+            )
+
+    @staticmethod
+    def _values(props, key: str) -> list:
+        return [prop.value for prop in props if prop.key == key]
+
+    def test_bitbutton_auto_fills_tag_id_and_bit_write_mode(self) -> None:
+        self._insert_control(
+            9,
+            1,
+            "位按钮_无绑定属性",
+            "BitButton",
+            _widget_data(text="启动", tag_id=None, write_tag_mode=None),
+        )
+        before = _screen_data(self.src)
+
+        results = self.apply(
+            [
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "位按钮_无绑定属性",
+                    "tag": "启动位",
+                }
+            ]
+        )
+        self.assertTrue(results[0].changed)
+        self.assertEqual(results[0].touched_tables, ("Screen",))
+
+        after = _screen_data(self.src)
+        # Every other control keeps its exact Screen.Data bytes.
+        for row_id, blob in before.items():
+            if row_id == 9:
+                continue
+            self.assertEqual(blob, after[row_id], f"control {row_id} changed")
+
+        props = _props(after[9])
+        self.assertEqual(self._values(props, "tagId"), [2])
+        self.assertEqual(self._values(props, "writeTagMode"), [3])
+        self.assertEqual(self._values(props, "animated"), [True])
+        self.assertEqual(
+            next(prop for prop in props if prop.key == "tagId").qtype, 2
+        )
+        self.assertEqual(
+            next(prop for prop in props if prop.key == "writeTagMode").qtype, 2
+        )
+        self.assertEqual(
+            next(prop for prop in props if prop.key == "animated").qtype, 1
+        )
+
+        keys = [prop.key for prop in props]
+        animation_index = next(
+            index
+            for index, prop in enumerate(props)
+            if prop.key == "section" and prop.value == "WidgetItemAnimation"
+        )
+        # The compiler writes tagId right after text and pushes raw extras in
+        # front of the trailing animation section.
+        self.assertEqual(keys.index("tagId"), keys.index("text") + 1)
+        self.assertLess(keys.index("tagId"), animation_index)
+        self.assertLess(keys.index("writeTagMode"), animation_index)
+        self.assertLess(keys.index("animated"), animation_index)
+        # The inserted stream is still parseable and byte-exact.
+        self.assertEqual(
+            encode_property_stream(props, qt_major=4), after[9]
+        )
+
+    def test_existing_tag_id_rewrite_only_changes_tag_id(self) -> None:
+        self._insert_control(
+            10,
+            1,
+            "位按钮_已有绑定",
+            "BitButton",
+            _widget_data(text="运行", tag_id=9, write_tag_mode=3),
+        )
+        before = self._screen_bytes(10)
+
+        results = self.apply(
+            [
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "位按钮_已有绑定",
+                    "tag": "备用位",
+                }
+            ]
+        )
+        self.assertTrue(results[0].changed)
+        after = self._screen_bytes(10)
+        _assert_only_property_changed(self, before, after, "tagId")
+        props = _props(after)
+        self.assertEqual(self._values(props, "tagId"), [7])
+        # An already present writeTagMode is never rewritten and no extra
+        # animated property is injected.
+        self.assertEqual(self._values(props, "writeTagMode"), [3])
+        self.assertNotIn("animated", [prop.key for prop in props])
+
+    def test_missing_tag_id_word_button_and_number_field_are_filled(self) -> None:
+        self._insert_control(
+            11,
+            1,
+            "字按钮_无绑定",
+            "WordButton",
+            _widget_data(text="写入", tag_id=None),
+        )
+        self._insert_control(
+            12,
+            1,
+            "数值IO域_无绑定",
+            "NumberIOField",
+            _widget_data(text="000000", tag_id=None),
+        )
+        self.apply(
+            [
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "字按钮_无绑定",
+                    "tag": "速度",
+                },
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "数值IO域_无绑定",
+                    "tag": "内部计数",
+                },
+            ]
+        )
+        word_props = _props(self._screen_bytes(11))
+        number_props = _props(self._screen_bytes(12))
+        self.assertEqual(self._values(word_props, "tagId"), [1])
+        self.assertEqual(self._values(number_props, "tagId"), [4])
+        self.assertNotIn("writeTagMode", [prop.key for prop in word_props])
+        self.assertNotIn("writeTagMode", [prop.key for prop in number_props])
+        # tagId is inserted at the compiler slot, not appended after the
+        # trailing animation marker.
+        for props in (word_props, number_props):
+            keys = [prop.key for prop in props]
+            animation_index = next(
+                index
+                for index, prop in enumerate(props)
+                if prop.key == "section" and prop.value == "WidgetItemAnimation"
+            )
+            self.assertEqual(keys.index("tagId"), keys.index("text") + 1)
+            self.assertLess(keys.index("tagId"), animation_index)
+
+    def test_existing_animated_is_not_duplicated(self) -> None:
+        self._insert_control(
+            15,
+            1,
+            "位按钮_已有动画标记",
+            "BitButton",
+            _widget_data(
+                text="保留",
+                tag_id=None,
+                write_tag_mode=None,
+                extra=(WidgetProperty("animated", 1, 0, False),),
+            ),
+        )
+        self.apply(
+            [
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "位按钮_已有动画标记",
+                    "tag": "启动位",
+                }
+            ]
+        )
+        props = _props(self._screen_bytes(15))
+        keys = [prop.key for prop in props]
+        self.assertEqual(keys.count("animated"), 1)
+        self.assertEqual(self._values(props, "animated"), [False])
+        self.assertEqual(self._values(props, "writeTagMode"), [3])
+        self.assertEqual(self._values(props, "tagId"), [2])
+
+    def test_type_mismatch_and_non_three_bit_mode_are_rejected(self) -> None:
+        self._insert_control(
+            13,
+            1,
+            "位按钮_切换模式",
+            "BitButton",
+            _widget_data(text="切换", tag_id=None, write_tag_mode=5),
+        )
+        with self.assertRaises(HmiprojPatchError):
+            self.apply(
+                [
+                    {
+                        "op": "bind_control_tag",
+                        "screen": "画面_1",
+                        "control": "数值IO域_1",
+                        "tag": "名称文本",
+                    }
+                ]
+            )
+        # An existing non-3 mode is never silently rewritten to 3.
+        with self.assertRaises(HmiprojPatchError):
+            self.apply(
+                [
+                    {
+                        "op": "bind_control_tag",
+                        "screen": "画面_1",
+                        "control": "位按钮_切换模式",
+                        "tag": "启动位",
+                    }
+                ]
+            )
+        with _open_db(self.src) as con:
+            data = con.execute(
+                "SELECT Data FROM Screen WHERE Id=13"
+            ).fetchone()[0]
+        # The rejected operation must not have rewritten the carrier.
+        self.assertEqual(
+            next(prop.value for prop in _props(data) if prop.key == "writeTagMode"),
+            5,
+        )
+
+    def test_file_level_patch_audit_covers_auto_filled_binding(self) -> None:
+        self._insert_control(
+            14,
+            1,
+            "位按钮_文件审计",
+            "BitButton",
+            _widget_data(text="审计", tag_id=None, write_tag_mode=None),
+        )
+        out = self.root / "patched-auto-bind.hmiproj"
+        result = apply_hmiproj_patch(
+            self.src,
+            out,
+            [
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "位按钮_文件审计",
+                    "tag": "备用位",
+                }
+            ],
+            codec=_PlainWorkingCodec(),
+        )
+        self.assertTrue(result.audit.passed)
+        self.assertEqual(result.audit.unexpected_table_changes, ())
+        self.assertIn("Screen", result.audit.tables_changed)
+        self.assertGreater(result.audit.untouched_controls_verified, 0)
+        with _open_db(out) as con:
+            data = con.execute(
+                "SELECT Data FROM Screen WHERE Id=14"
+            ).fetchone()[0]
+        props = _props(data)
+        self.assertEqual(self._values(props, "tagId"), [7])
+        self.assertEqual(self._values(props, "writeTagMode"), [3])
+        self.assertEqual(self._values(props, "animated"), [True])
+
+
 class TestBindScreenNavigation(_FixtureCase):
     def test_inserts_a_new_activate_screen_action(self) -> None:
         results = self.apply(

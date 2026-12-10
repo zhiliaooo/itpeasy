@@ -412,6 +412,32 @@ def _rewrite_widget_tag_ids(
     return rewritten
 
 
+_SCREEN_LIST_ROWS_SQL = (
+    'SELECT sl.Id, sl.FolderId, sf.Name, sl.Name FROM "ScreenList" sl '
+    'LEFT JOIN "ScreenFolder" sf ON sf.Id = sl.FolderId ORDER BY sl.Id'
+)
+
+
+def _guard_partial_clear(
+    rows: list[list[Any]],
+    spec_screen_ids: set[int],
+    allow_partial: bool,
+) -> tuple[list[int], list[dict[str, Any]]]:
+    """Reject a source rebuild that would clear screens the spec never lists."""
+    cleared, preserved = split_clear_screen_ids(rows, spec_screen_ids=spec_screen_ids)
+    missing = [value for value in cleared if value not in spec_screen_ids]
+    if missing and not allow_partial:
+        total = len(cleared) + len(preserved)
+        ids = ", ".join(map(str, missing))
+        raise HmiprojRebuildError(
+            f"Rebuild spec covers {total - len(missing)}/{total} base screen(s); "
+            f"continuing would clear {len(missing)} screen(s) not listed in the "
+            f"spec (ScreenList.Id: {ids}). Provide a complete ProjectSpec, or "
+            "pass allow_partial=True to clear them intentionally."
+        )
+    return cleared, preserved
+
+
 def rebuild_from_spec(
     spec_path: Path,
     source_project: Path | None = None,
@@ -423,6 +449,7 @@ def rebuild_from_spec(
     force: bool = False,
     pos_tolerance: float = 1.0,
     allow_unsafe_widgets: bool = True,
+    allow_partial: bool = False,
     transaction_mode: str = "single",
     align_z_value: bool = False,
 ) -> RebuildResult:
@@ -454,6 +481,9 @@ def rebuild_from_spec(
     ``--no-source`` ignores the flag: the compiler already writes
     ``zValue == new Screen.Id`` in spec order, which is not necessarily the
     source project's true Z order.
+
+    In source mode, ``allow_partial=False`` refuses to clear base screens the
+    spec does not list; ``allow_partial=True`` keeps the legacy behaviour.
     """
 
     if transaction_mode not in ("single", "per-operation"):
@@ -501,6 +531,26 @@ def rebuild_from_spec(
         for entry in provenance.get("screens") or []:
             provenance_by_row[int(entry["source_screen_list_id"])] = entry
 
+    # -- 0. partial-spec guard (source mode only) ----------------------------
+    # Runs before ``_prepare_out_dir``, so a refusal creates no output copy.
+    spec_screen_ids: set[int] = set()
+    for entry in _screen_entries(spec):
+        if not (
+            source_project is not None
+            and entry.get("screen_kind") in PRESERVED_SCREEN_KINDS
+        ):
+            try:
+                spec_screen_ids.add(int(entry.get("screen_id")))
+            except (TypeError, ValueError):
+                pass
+    base_rows: list[list[Any]] | None = None
+    cleared_ids: list[int] = []
+    preserved_rows: list[dict[str, Any]] = []
+    if source_project is not None:
+        base_rows = codec.query(base, _SCREEN_LIST_ROWS_SQL)
+        cleared_ids, preserved_rows = _guard_partial_clear(
+            base_rows, spec_screen_ids, allow_partial
+        )
     out_project = _prepare_out_dir(base, Path(out_dir), force=force)
     project = HmiprojProject(codec=codec, path=out_project, qt_major=qt_major)
 
@@ -545,27 +595,18 @@ def rebuild_from_spec(
     # -- 1. clear every visible screen of the copy ---------------------------
     # Candidate selection also reads the folder name so ``screen_in_screen`` /
     # ``keyboard`` rows (which the DSL cannot rebuild) survive the clear pass
-    # unless the spec explicitly names their old id.
-    spec_screen_ids: set[int] = set()
-    for entry in _screen_entries(spec):
-        # Source mode preserves sis/keyboard rows byte-for-byte by default;
-        # only a --no-source rebuild creates them from the spec.  A source spec
-        # exported after Phase 30 still lists these rows, so they must not be
-        # added to the clear set here.
-        if source_project is not None and entry.get("screen_kind") in PRESERVED_SCREEN_KINDS:
-            continue
-        try:
-            spec_screen_ids.add(int(entry.get("screen_id")))
-        except (TypeError, ValueError):
-            continue
-    rows = codec.query(
-        out_project,
-        'SELECT sl.Id, sl.FolderId, sf.Name, sl.Name FROM "ScreenList" sl '
-        'LEFT JOIN "ScreenFolder" sf ON sf.Id = sl.FolderId ORDER BY sl.Id',
+    # unless the spec explicitly names their old id.  Source mode classified
+    # the base rows for the partial guard above (the copy holds the same
+    # inventory); the compiled path reads the freshly created copy.
+    rows = (
+        base_rows
+        if base_rows is not None
+        else codec.query(out_project, _SCREEN_LIST_ROWS_SQL)
     )
-    cleared_ids, preserved_rows = split_clear_screen_ids(
-        rows, spec_screen_ids=spec_screen_ids
-    )
+    if base_rows is None:
+        cleared_ids, preserved_rows = split_clear_screen_ids(
+            rows, spec_screen_ids=spec_screen_ids
+        )
     warn_preserved_rows(preserved_rows, warnings)
     function_exists = project._function_table_exists()
     i18n_exists = False

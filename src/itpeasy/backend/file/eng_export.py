@@ -15,10 +15,12 @@ existing ``.hmiproj`` project:
 * ``DiscreteAlarms`` / ``AnalogAlarms`` recover their text from the ``i18n``
   table (or the ``<i18n>`` XML copy in the ``Text`` column) plus the trigger
   tag, number, class, mode and optional operator notes.
-* Rows that this M1 baseline cannot represent (a historical/unsupported driver,
-  an undecodable ``Data`` blob, a tag with an unknown ``DataType`` code, ...)
-  are reported in ``warnings`` and, for connections, in
-  ``unsupported_connections`` instead of being dropped silently.
+* Rows that this M1 baseline cannot represent (an undecodable ``Data`` blob, a
+  tag with an unknown ``DataType`` code, ...) are reported in ``warnings`` and,
+  for connections, in ``unsupported_connections`` instead of being dropped
+  silently.  Connections whose driver is outside the 18 verified PLC families
+  are exported with ``driver_mode="raw"`` (passthrough) rather than dropped, so
+  symbolic drivers such as Inovance ``EIPTagsAccess`` survive the round-trip.
 
 ``ScriptList`` / ``DataLogs`` / ``Trends`` are read-only summaries: their row
 counts are exposed in ``stats`` but they are not mapped to the DSL.
@@ -316,9 +318,12 @@ def export_connections(
 
     Returns ``(connections, unsupported_connections, warnings)``.  System rows
     (``Id <= 0``: ``<Undefined>`` and ``<Internal tag>``) are skipped.  A row
-    whose driver is outside the verified M1 set, or whose ``Data`` blob cannot
-    be decoded, is recorded in ``unsupported_connections`` with enough raw
-    metadata for an operator to inspect it.
+    whose driver is outside the verified M1 set is exported with
+    ``driver_mode="raw"`` (keeping its original driver string and row
+    metadata), so the Canonical DSL can round-trip passthrough drivers such as
+    Inovance ``EIPTagsAccess``.  A row whose ``Data`` blob cannot be decoded is
+    recorded in ``unsupported_connections`` with enough raw metadata for an
+    operator to inspect it.
     """
 
     if not table_exists(con, "Connections"):
@@ -337,21 +342,7 @@ def export_connections(
             warnings.append(f"{label}: missing Name; skipped")
             continue
         driver = normalize_connection_driver(raw_driver)
-        if driver is None or driver not in DRIVER_PROFILES:
-            unsupported.append(
-                {
-                    "id": row_id,
-                    "name": name,
-                    "driver": raw_driver,
-                    "interface": _row_get(row, "Interface"),
-                    "reason": f"unsupported driver {raw_driver!r}",
-                }
-            )
-            warnings.append(
-                f"{label}: unsupported driver {raw_driver!r}; recorded in "
-                "unsupported_connections"
-            )
-            continue
+        is_raw_driver = driver is None or driver not in DRIVER_PROFILES
 
         blob = _row_get(row, "Data")
         decoded: dict[str, Any] = {}
@@ -382,14 +373,6 @@ def export_connections(
         interface = (
             None if interface_value is None else str(interface_value).strip() or None
         )
-        if (
-            interface is not None
-            and driver in ETHERNET_CONNECTION_DRIVERS
-            and interface.lower() == "ethernet"
-        ):
-            # ``Ethernet`` is the canonical default; omitting it keeps the DSL
-            # minimal without changing how the row is written back.
-            interface = None
 
         port = _as_int(
             _first_present(decoded, _FIRST_CLASS_KEYS["port"]),
@@ -417,6 +400,44 @@ def export_connections(
         )
 
         comment = str(_row_get(row, "Comment") or "")
+
+        if is_raw_driver:
+            # Driver outside the 18 verified families (e.g. Inovance
+            # ``EIPTagsAccess`` symbolic addressing).  Keep the raw vendor
+            # string and the connection row metadata so the DSL round-trips;
+            # the Data blob is not mapped to vendor tuning ``params`` because
+            # no verified profile exists for it.
+            connections.append(
+                {
+                    "id": row_id,
+                    "name": name,
+                    "driver": raw_driver,
+                    "driver_mode": "raw",
+                    "interface": interface,
+                    "ip": ip,
+                    "port": port,
+                    "station": station,
+                    "timeout_ms": timeout_ms,
+                    "comment": comment,
+                    "enabled": enabled,
+                    "params": {},
+                }
+            )
+            warnings.append(
+                f"{label}: unsupported driver {raw_driver!r}; exported in raw "
+                "passthrough mode (driver_mode='raw')"
+            )
+            continue
+
+        if (
+            interface is not None
+            and driver in ETHERNET_CONNECTION_DRIVERS
+            and interface.lower() == "ethernet"
+        ):
+            # ``Ethernet`` is the canonical default; omitting it keeps the DSL
+            # minimal without changing how the row is written back.
+            interface = None
+
         params = _export_params(decoded, driver, label, warnings)
 
         connections.append(

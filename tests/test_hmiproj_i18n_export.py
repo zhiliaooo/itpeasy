@@ -720,18 +720,26 @@ class TestEngineeringConnectionExport(unittest.TestCase):
         )
 
         exported, unsupported, warnings = export_connections(con)
-        self.assertEqual([item["name"] for item in exported], ["PLC"])
+        self.assertEqual([item["name"] for item in exported], ["PLC", "LegacyPLC"])
         self.assertEqual(exported[0]["driver"], "Inovance H5uTcp")
+        self.assertNotIn("driver_mode", exported[0])
+        # An unknown driver with a missing (tolerated) Data blob is exported in
+        # raw passthrough mode instead of being dropped.
+        legacy = exported[1]
+        self.assertEqual(legacy["driver"], "AllenBradley DF1")
+        self.assertEqual(legacy["driver_mode"], "raw")
+        self.assertEqual(legacy["interface"], "Ethernet")
         self.assertEqual(
             [(item["id"], item["name"], item["driver"]) for item in unsupported],
-            [(7, "LegacyPLC", "AllenBradley DF1"),
-             (8, "Broken", "MODBUS TCP/IP")],
+            [(8, "Broken", "MODBUS TCP/IP")],
         )
-        self.assertIn("unsupported driver", unsupported[0]["reason"])
-        self.assertIn("could not be decoded", unsupported[1]["reason"])
-        self.assertEqual(len(warnings), 2)
-        for item in unsupported:
-            self.assertIn(item["id"], (7, 8))
+        self.assertIn("could not be decoded", unsupported[0]["reason"])
+        self.assertEqual(len(warnings), 3)
+        self.assertTrue(
+            any("raw passthrough mode" in warning for warning in warnings),
+            msg=warnings,
+        )
+        self.assertIn(8, [item["id"] for item in unsupported])
 
 
 class TestEngineeringTagExport(unittest.TestCase):

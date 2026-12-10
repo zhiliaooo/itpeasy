@@ -79,12 +79,49 @@ class _ReaderMixin:
                 return {"width": float(scene[2]), "height": float(scene[3])}
         return dict(project_canvas)
 
-    def _widget_label(self, props: list[WidgetProperty], row_id: int) -> str:
+    def _widget_label(
+        self,
+        props: list[WidgetProperty],
+        row_id: int,
+        project: Any | None = None,
+    ) -> str:
+        """Return the exported widget name.
+
+        Patch operations (``bind_control_tag``, ``set_control_text`` …) address
+        a widget by its database ``Screen.Name``, so that column wins over the
+        compiler preamble's ``objectName``; ``row_<id>`` is the last resort for
+        synthetic rows that carry neither.
+        """
+
+        if project is not None:
+            reader = getattr(project, "screen_row_name", None)
+            if reader is not None:
+                row_name = reader(row_id)
+                if isinstance(row_name, str) and row_name:
+                    return row_name
         object_name = next(
             (p.value for p in props if p.key == "objectName" and isinstance(p.value, str)),
             None,
         )
         return object_name or f"row_{row_id}"
+
+    @staticmethod
+    def _dedupe_widget_name(name: str, exported: list[Any]) -> str:
+        """Return ``name``, or ``name_<n>`` when an earlier row already used it.
+
+        ``exported`` holds the widgets built so far for one screen in row
+        (``Id``) order, so the first occurrence keeps the plain name and later
+        duplicates take the next free suffix; a literal ``输入_11_2`` row also
+        blocks that suffix.  Only names change, never widget order.
+        """
+
+        used = {widget.name for widget in exported}
+        if name not in used:
+            return name
+        index = 2
+        while f"{name}_{index}" in used:
+            index += 1
+        return f"{name}_{index}"
 
     def _template_names(
         self,

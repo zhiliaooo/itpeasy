@@ -125,16 +125,26 @@ def _screen_record(
 
 
 class _FakeScreenProject:
-    """Only the two readers ``_export_screen_obj`` needs for screen-level props."""
+    """The readers ``_export_screen_obj`` needs, faked from in-memory rows."""
 
-    def __init__(self, properties: list[WidgetProperty]) -> None:
+    def __init__(
+        self,
+        properties: list[WidgetProperty],
+        widgets: list[tuple[int, str | None, list[WidgetProperty]]] | None = None,
+        row_names: dict[int, str] | None = None,
+    ) -> None:
         self.properties = properties
+        self.widgets = list(widgets or [])
+        self.row_names = dict(row_names or {})
 
     def screen_properties(self, screen_list_id: int) -> list[WidgetProperty]:
         return list(self.properties)
 
     def widget_properties(self, screen_list_id: int) -> list:
-        return []
+        return list(self.widgets)
+
+    def screen_row_name(self, screen_row_id: int) -> str:
+        return self.row_names.get(screen_row_id, "")
 
 
 class TestScreenLevelPropertyExport(unittest.TestCase):
@@ -360,6 +370,126 @@ class TestScreenLevelPropertyExport(unittest.TestCase):
         self.assertIsNone(screen.i18n_fonts_hex)
         self.assertEqual(dict(dropped), {})
         self.assertEqual(issues, [])
+
+
+class TestWidgetNameExport(unittest.TestCase):
+    """Exported widget names must match the database ``Screen.Name``."""
+
+    @staticmethod
+    def _props(
+        object_name: str | None = None, text: str | None = None
+    ) -> list[WidgetProperty]:
+        props = [
+            WidgetProperty("geometry", 20, 0, (0.0, 0.0, 10.0, 10.0)),
+            WidgetProperty("pos", 26, 0, (0.0, 0.0)),
+        ]
+        if object_name is not None:
+            props.insert(0, WidgetProperty("objectName", 10, 0, object_name))
+        if text is not None:
+            props.append(WidgetProperty("text", 10, 0, text))
+        return props
+
+    def _export(
+        self,
+        rows: list[tuple[int, str | None, list[WidgetProperty]]],
+        row_names: dict[int, str],
+        provenance_entry: dict | None = None,
+    ) -> ScreenSpec:
+        exporter = _exporter()
+        return exporter._export_screen_obj(
+            _FakeScreenProject([], widgets=rows, row_names=row_names),
+            _screen_record(1, "normal"),
+            project_meta={},
+            names_by_id={},
+            skipped_widgets=[],
+            unmapped_events=[],
+            dropped_props=Counter(),
+            issues=[],
+            widgets_by_row={},
+            provenance_entry=provenance_entry,
+        )
+
+    def test_screen_name_wins_over_object_name(self) -> None:
+        # Real case: objectName is a compiler artefact, Screen.Name is what
+        # patch's bind_control_tag/set_control_text look up.
+        screen = self._export(
+            [(100, "Button", self._props("btn_object", "保存"))],
+            {100: "输入_11"},
+        )
+        self.assertEqual([widget.name for widget in screen.widgets], ["输入_11"])
+
+    def test_missing_object_name_uses_screen_name(self) -> None:
+        screen = self._export(
+            [(101, "TextField", self._props(None, "温度"))],
+            {101: "显示_3"},
+        )
+        self.assertEqual([widget.name for widget in screen.widgets], ["显示_3"])
+
+    def test_object_name_and_row_id_are_fallbacks(self) -> None:
+        screen = self._export(
+            [
+                (102, "Button", self._props("btn_object", "甲")),
+                (103, "Button", self._props(None, "乙")),
+            ],
+            {},
+        )
+        self.assertEqual(
+            [widget.name for widget in screen.widgets], ["btn_object", "row_103"]
+        )
+
+    def test_duplicate_screen_names_are_deduplicated_in_row_order(self) -> None:
+        screen = self._export(
+            [
+                (10, "Button", self._props(None, "一")),
+                (11, "Button", self._props(None, "二")),
+                (12, "Button", self._props(None, "三")),
+                (13, "Button", self._props(None, "四")),
+            ],
+            {10: "输入_11", 11: "输入_11", 12: "输入_11", 13: "输入_11"},
+        )
+        # Dedup only renames; widget order and payload stay row-ordered.
+        self.assertEqual(
+            [widget.name for widget in screen.widgets],
+            ["输入_11", "输入_11_2", "输入_11_3", "输入_11_4"],
+        )
+        self.assertEqual(
+            [widget.text for widget in screen.widgets], ["一", "二", "三", "四"]
+        )
+
+    def test_dedup_skips_taken_suffix_without_reordering(self) -> None:
+        screen = self._export(
+            [
+                (20, "Button", self._props(None, "一")),
+                (21, "Button", self._props(None, "二")),
+                (22, "Button", self._props(None, "三")),
+            ],
+            {20: "A", 21: "A_2", 22: "A"},
+        )
+        self.assertEqual(
+            [widget.name for widget in screen.widgets], ["A", "A_2", "A_3"]
+        )
+        self.assertEqual(
+            [widget.text for widget in screen.widgets], ["一", "二", "三"]
+        )
+
+    def test_provenance_keeps_source_rows_and_exported_names(self) -> None:
+        provenance: dict = {"groups": [], "widgets": []}
+        self._export(
+            [
+                (30, "Button", self._props(None, "一")),
+                (31, "Button", self._props(None, "二")),
+            ],
+            {30: "输入_11", 31: "输入_11"},
+            provenance_entry=provenance,
+        )
+        self.assertEqual(
+            [entry["source_screen_row_id"] for entry in provenance["widgets"]],
+            [30, 31],
+        )
+        self.assertEqual(
+            [entry["widget_name"] for entry in provenance["widgets"]],
+            ["输入_11", "输入_11_2"],
+        )
 
 
 class TestClassKindMap(unittest.TestCase):

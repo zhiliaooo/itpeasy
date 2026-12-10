@@ -31,6 +31,7 @@ from itpeasy.app import (
     validate_screen_plan,
     verify_hmiproj_simulator,
 )
+from itpeasy.app.file_ops import append_hmiproj_spec
 from itpeasy.bridge.service import DEFAULT_BRIDGE_URL, ensure_bridge_running
 from itpeasy.clipboard.win32 import read_itp_formats
 from itpeasy.dsl.models import ProjectSpec, ScreenSpec
@@ -52,6 +53,7 @@ LOCAL_ONLY_TOOLS = frozenset(
         "itp_hmiproj_export",
         "itp_hmiproj_rebuild",
         "itp_hmiproj_patch",
+        "itp_hmiproj_append",
         "itp_hmiproj_verify",
         "itp_hmiproj_i18n",
         "itp_lint_qtscript",
@@ -225,6 +227,40 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "project_name": {"type": "string", "description": "Optional project window filter."},
                 "click_canvas": {"type": "boolean", "default": False},
             },
+        },
+    },
+    {
+        "name": "itp_close_itp",
+        "description": (
+            "Save (default) and close the InoTouchPad window that owns a specific .hmiproj project. "
+            "Matches the project by window title/path, refuses ambiguous matches or UIPI mismatches, "
+            "handles save-confirmation dialogs, and verifies the process exited. Requires the UIAccess "
+            "Desktop Bridge when InoTouchPad runs elevated."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {
+                    "type": "string",
+                    "description": "Project .hmiproj path whose ITP window should be closed.",
+                },
+                "save": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Send Ctrl+S before closing; false discards unsaved changes.",
+                },
+                "hwnd": {
+                    "type": "integer",
+                    "description": "Optional exact window handle when multiple windows match.",
+                },
+                "pid": {
+                    "type": "integer",
+                    "description": "Optional exact process id when multiple windows match.",
+                },
+                "save_timeout_s": {"type": "number", "default": 8.0},
+                "close_timeout_s": {"type": "number", "default": 15.0},
+            },
+            "required": ["project_path"],
         },
     },
     {
@@ -739,7 +775,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "(either a file path or an inline JSON object). Supports source-preserving mode "
             "(source_project set) or compiled from-spec mode (source_project omitted, base_project "
             "required). Never overwrites the source or protected vendor directories; blocks the 13 "
-            "context-dependent crash widget classes by default unless allow_unsafe_widgets=true."
+            "context-dependent crash widget classes by default unless allow_unsafe_widgets=true. "
+            "Source-mode rebuilds also refuse a spec that omits visible base screens (which would "
+            "be cleared) unless allow_partial=true."
         ),
         "inputSchema": {
             "type": "object",
@@ -769,7 +807,21 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "force": {"type": "boolean", "default": False},
                 "allow_unsafe_widgets": {"type": "boolean", "default": False},
+                "allow_partial": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "Source-mode safety gate (default false): abort before writing when the "
+                        "spec does not list visible screens of source/base that the clear pass "
+                        "would delete. Set true to keep the legacy clear-everything behaviour."
+                    ),
+                },
                 "align_z_value": {"type": "boolean", "default": False},
+                "acknowledge_itp_open": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Bypass the ITP_PROJECT_OPEN guard when the output project is open in InoTouchPad. Prefer itp_close_itp first.",
+                },
             },
             "required": ["spec", "out_dir"],
         },
@@ -819,8 +871,97 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "default": False,
                     "description": "When true, also copy projectInfo.xml and resource folders beside out_path.",
                 },
+                "acknowledge_itp_open": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Bypass the ITP_PROJECT_OPEN guard when the output project is open in InoTouchPad. Prefer itp_close_itp first.",
+                },
             },
             "required": ["project_path", "out_path", "ops"],
+        },
+    },
+    {
+        "name": "itp_hmiproj_append",
+        "description": (
+            "Incrementally append a normal screen or widgets to a copy of an existing encrypted "
+            ".hmiproj project. Unlike rebuild (whole project) and patch (existing properties), "
+            "this adds new rows while every pre-existing ScreenList/Screen/Connections/Tags/i18n "
+            "row stays byte-for-byte unchanged, verified by a per-table SHA-256 row audit. "
+            "action='screen' creates one normal screen (widgets + i18n + images); "
+            "action='widgets' appends widgets to an existing screen. Navigation targets resolve "
+            "by existing screen name/id; tag bindings resolve against existing Tags.Name rows and "
+            "never create tags. Popups/templates/screen-in-screens/keyboards are not supported."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["screen", "widgets"],
+                    "description": "Append one normal screen or widgets to an existing screen.",
+                },
+                "base_project": {
+                    "type": "string",
+                    "description": "Base .hmiproj file (read-only; never modified).",
+                },
+                "out_dir": {
+                    "type": "string",
+                    "description": "Destination project directory (new, or an existing copy with force=true).",
+                },
+                "screen": {
+                    **SCREEN_SPEC_JSON_SCHEMA,
+                    "description": (
+                        "Single normal ScreenSpec to append (action='screen'). "
+                        "screen_kind must be 'normal'; widgets keep bottom-to-top Z order."
+                    ),
+                },
+                "widgets": {
+                    **SCREEN_SPEC_JSON_SCHEMA["properties"]["widgets"],
+                    "description": "WidgetSpec list to append to the target screen (action='widgets').",
+                },
+                "target": {
+                    "oneOf": [
+                        {"type": "string", "description": "Existing screen name."},
+                        {"type": "integer", "description": "Existing ScreenList.Id."},
+                    ],
+                    "description": "Target screen for action='widgets'.",
+                },
+                "tag_bindings": {
+                    "type": "array",
+                    "description": "action='screen': bind appended widgets to existing project tags.",
+                    "items": {
+                        "type": "object",
+                        "required": ["widget", "tag"],
+                        "properties": {
+                            "widget": {"type": "string"},
+                            "tag": {"type": "string"},
+                        },
+                    },
+                },
+                "bindings": {
+                    "type": "array",
+                    "description": "action='widgets': bind appended widgets to existing project tags.",
+                    "items": {
+                        "type": "object",
+                        "required": ["widget", "tag"],
+                        "properties": {
+                            "widget": {"type": "string"},
+                            "tag": {"type": "string"},
+                        },
+                    },
+                },
+                "project_name": {
+                    "type": "string",
+                    "description": "Optional output .hmiproj file name (defaults to the base project name).",
+                },
+                "force": {"type": "boolean", "default": False},
+                "acknowledge_itp_open": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Bypass the ITP_PROJECT_OPEN guard when the output project is open in InoTouchPad. Prefer itp_close_itp first.",
+                },
+            },
+            "required": ["action", "base_project", "out_dir"],
         },
     },
     {
@@ -1010,6 +1151,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "update_existing": {"type": "boolean", "default": False},
                 "force": {"type": "boolean", "default": False},
+                "acknowledge_itp_open": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Bypass the ITP_PROJECT_OPEN guard when out_path is open in InoTouchPad. Prefer itp_close_itp first.",
+                },
             },
             "required": ["source"],
         },
@@ -1264,7 +1410,9 @@ class MCPDispatcher:
                 base_project=args.get("base_project"),
                 force=bool(args.get("force", False)),
                 allow_unsafe_widgets=bool(args.get("allow_unsafe_widgets", False)),
+                allow_partial=bool(args.get("allow_partial", False)),
                 align_z_value=bool(args.get("align_z_value", False)),
+                acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
             )
             return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
 
@@ -1312,6 +1460,17 @@ class MCPDispatcher:
             data = self.controller.focus_itp(
                 project_name=args.get("project_name"),
                 click_canvas=bool(args.get("click_canvas", False)),
+            )
+            return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
+
+        if name == "itp_close_itp":
+            data = self.controller.close_itp_project(
+                args["project_path"],
+                save=bool(args.get("save", True)),
+                hwnd=int(args["hwnd"]) if args.get("hwnd") is not None else None,
+                pid=int(args["pid"]) if args.get("pid") is not None else None,
+                save_timeout_s=float(args.get("save_timeout_s", 8.0)),
+                close_timeout_s=float(args.get("close_timeout_s", 15.0)),
             )
             return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
 
@@ -1398,6 +1557,23 @@ class MCPDispatcher:
                 list(args["ops"]),
                 force=bool(args.get("force", False)),
                 copy_project_dir=bool(args.get("copy_project_dir", False)),
+                acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
+            )
+            return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]
+
+        if name == "itp_hmiproj_append":
+            payload = append_hmiproj_spec(
+                args["base_project"],
+                args["out_dir"],
+                action=str(args.get("action") or ""),
+                screen=args.get("screen"),
+                widgets=args.get("widgets"),
+                target=args.get("target"),
+                tag_bindings=args.get("tag_bindings"),
+                bindings=args.get("bindings"),
+                project_name=args.get("project_name"),
+                force=bool(args.get("force", False)),
+                acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
             )
             return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]
 
@@ -1476,6 +1652,7 @@ class MCPDispatcher:
                 out_path=args.get("out_path"),
                 update_existing=bool(args.get("update_existing", False)),
                 force=bool(args.get("force", False)),
+                acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
             )
             return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]
 

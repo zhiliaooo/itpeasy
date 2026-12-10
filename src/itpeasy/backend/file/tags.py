@@ -18,10 +18,13 @@ Verified column layout (V1R7C03SPC2 baseline):
 
 Widget rows store their bound variable as the native ``tagId`` (QVariant int).
 :func:`rewrite_widget_tag_id` changes only that property, verifies the whole
-stream re-encodes byte-for-byte first, and appends ``tagId`` when a compiled
-row does not carry it yet (BitButton/WordButton/BitIndicator/WordIndicator
-inherit ``tagId`` from ``AbstractItem`` but the clipboard catalog does not mark
-them ``supports_tag_id``).
+stream re-encodes byte-for-byte first, and inserts ``tagId`` at the compiler's
+slot when a compiled row does not carry it yet (BitButton/WordButton/
+BitIndicator/WordIndicator inherit ``tagId`` from ``AbstractItem`` but the
+clipboard catalog does not mark them ``supports_tag_id``).
+:func:`insert_widget_properties` splices any missing native property (e.g.
+BitButton's ``writeTagMode``/``animated``) in front of the trailing animation
+section while keeping every existing byte.
 """
 
 from __future__ import annotations
@@ -56,6 +59,9 @@ from .connections import (
 
 #: QVariant metatype id of a ``tagId`` property (native ``int``).
 QVARIANT_INT = 2
+
+#: QVariant metatype id of a native ``bool`` property (e.g. ``animated``).
+QVARIANT_BOOL = 1
 
 #: ``(DataType, element byte length)`` verified across the vendor samples.
 TAG_DATA_TYPE_CODES: dict[str, tuple[int, int]] = {
@@ -419,6 +425,88 @@ def numeric_tag_types() -> frozenset[str]:
     return frozenset(NUMERIC_TAG_DATA_TYPES)
 
 
+def _animation_section_index(properties: Iterable[WidgetProperty]) -> int | None:
+    """Return the index of the trailing ``*Animation`` section marker."""
+
+    return next(
+        (
+            index
+            for index, prop in enumerate(properties)
+            if prop.key == "section"
+            and isinstance(prop.value, str)
+            and prop.value.endswith("Animation")
+        ),
+        None,
+    )
+
+
+def _ordered_insert_index(
+    properties: list[WidgetProperty], limit: int, position: str
+) -> int:
+    """Map an insertion position to an index in ``properties[:limit]``.
+
+    ``before_animation`` inserts right in front of the trailing animation
+    section (or at the end when the row has none).  ``tag_id`` mirrors the
+    clipboard compiler's order -- ``... text, tagId, statusData/fillStyle ...``
+    -- falling back to the geometry envelope when the row has no ``text``.
+    """
+
+    if position == "before_animation":
+        return limit
+    if position == "tag_id":
+        for anchor in (
+            "text",
+            "pos",
+            "geometry",
+            "rect",
+            "line",
+            "transform",
+            "objectName",
+        ):
+            for index, prop in enumerate(properties[:limit]):
+                if prop.key == anchor:
+                    return index + 1
+        return limit
+    raise EngineeringDataError(
+        f"unknown widget property insertion position {position!r}"
+    )
+
+
+def insert_widget_properties(
+    blob: bytes,
+    properties: Iterable[WidgetProperty],
+    *,
+    position: str = "before_animation",
+    qt_major: int = 4,
+) -> bytes:
+    """Insert native properties into a widget stream without moving old bytes.
+
+    Every existing property is re-encoded on its own and compared
+    byte-for-byte against ``blob`` first, so the original segments are only
+    split at the requested slot and re-joined around the new fragment.  This
+    keeps the non-destructive invariant of the patch engine: only the target
+    widget's ``Screen.Data`` changes, and only by the inserted keys.
+    """
+
+    if not isinstance(blob, (bytes, bytearray, memoryview)):
+        raise EngineeringDataError("insert_widget_properties: blob must be bytes")
+    additions = list(properties)
+    if not additions:
+        return bytes(blob)
+    data = bytes(blob)
+    props = parse_property_stream(data, qt_major=qt_major)
+    pieces = [encode_property_stream([prop], qt_major=qt_major) for prop in props]
+    if b"".join(pieces) != data:
+        raise EngineeringDataError(
+            "widget property stream is not byte-exact; refusing to insert properties"
+        )
+    animation_index = _animation_section_index(props)
+    limit = animation_index if animation_index is not None else len(props)
+    index = _ordered_insert_index(props, limit, position)
+    fragment = encode_property_stream(additions, qt_major=qt_major)
+    return b"".join(pieces[:index]) + fragment + b"".join(pieces[index:])
+
+
 def rewrite_widget_tag_id(
     blob: bytes,
     tag_id: int,
@@ -429,8 +517,9 @@ def rewrite_widget_tag_id(
 
     The existing property stream is re-encoded property by property and
     compared byte-for-byte against the original first, so every other byte is
-    preserved.  When the row has no ``tagId`` yet it is appended as a native
-    ``int`` property (the same shape the clipboard compiler writes).
+    preserved.  When the row has no ``tagId`` yet it is inserted at the
+    compiler's ``tagId`` slot (after ``text`` and before the animation
+    section) as a native ``int`` property.
     """
 
     if isinstance(tag_id, bool) or not isinstance(tag_id, int):
@@ -443,8 +532,14 @@ def rewrite_widget_tag_id(
         )
     index = next((i for i, prop in enumerate(props) if prop.key == "tagId"), None)
     if index is None:
-        return blob + encode_property_stream(
-            [WidgetProperty(key="tagId", qtype=QVARIANT_INT, is_null=0, value=int(tag_id))],
+        return insert_widget_properties(
+            blob,
+            [
+                WidgetProperty(
+                    key="tagId", qtype=QVARIANT_INT, is_null=0, value=int(tag_id)
+                )
+            ],
+            position="tag_id",
             qt_major=qt_major,
         )
     original = props[index]
@@ -497,10 +592,13 @@ def rewrite_tag_refs_in_text(text: str, tag_ids: dict[str, int]) -> str:
 
 __all__ = [
     "DEFAULT_ACQUISITION_CYCLE_ID",
+    "QVARIANT_BOOL",
+    "QVARIANT_INT",
     "TAG_COMPATIBILITY_COLUMNS",
     "TAG_DATA_TYPE_CODES",
     "TagTypeInfo",
     "ensure_tag_schema",
+    "insert_widget_properties",
     "numeric_tag_types",
     "resolve_cycle_id",
     "rewrite_tag_refs_in_text",

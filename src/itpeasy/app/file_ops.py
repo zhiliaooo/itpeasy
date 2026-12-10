@@ -36,6 +36,7 @@ from itpeasy.backend.file import (
     write_trends,
 )
 from itpeasy.backend.file.codec import discover_default_base_project
+from itpeasy.backend.file.append import append_to_hmiproj
 from itpeasy.backend.file.connections import write_connections
 from itpeasy.backend.file.patch import apply_patch_on_connection
 from itpeasy.backend.file.tags import write_tags
@@ -52,6 +53,8 @@ from itpeasy.runtime import (
     inspect_compile_artifacts,
     run_simulator_verification,
 )
+
+from .itp_preflight import attach_warning, check_itp_open
 
 
 def inspect_hmiproj(
@@ -182,8 +185,10 @@ def rebuild_hmiproj_spec(
     base_project: str | Path | None = None,
     force: bool = False,
     allow_unsafe_widgets: bool = False,
+    allow_partial: bool = False,
     align_z_value: bool = False,
     transaction_mode: str = "single",
+    acknowledge_itp_open: bool = False,
     codec: NativeSqliteCodec | None = None,
 ) -> dict[str, Any]:
     """Validate backend capabilities and rebuild an encrypted ``.hmiproj`` copy from DSL.
@@ -191,6 +196,10 @@ def rebuild_hmiproj_spec(
     ``spec`` may be a path to a spec JSON file, an in-memory ``dict``, or a
     :class:`ProjectSpec`.  When ``source_project`` is omitted (``--no-source``
     compiled rebuild), ``base_project`` is required.
+
+    ``allow_partial`` defaults to ``False``: a source-mode rebuild whose spec
+    does not list every base screen aborts before writing instead of silently
+    clearing the unlisted screens.  Pass ``True`` to keep the legacy behaviour.
     """
     src_path = Path(source_project) if source_project is not None else None
     base_path = Path(base_project) if base_project is not None else None
@@ -204,6 +213,18 @@ def rebuild_hmiproj_spec(
                 "base_project is required when source_project is omitted and no "
                 "official InoTouchPad sample .hmiproj was found under <vendor_dir>/examples/."
             )
+
+    guard_project = src_path if src_path is not None else base_path
+    hard_error: dict[str, Any] | None = None
+    warning: dict[str, Any] | None = None
+    if guard_project is not None:
+        hard_error, warning = check_itp_open(
+            guard_project,
+            output_dir=Path(out_dir),
+            acknowledge=bool(acknowledge_itp_open),
+        )
+        if hard_error is not None:
+            return hard_error
 
     raw_spec_dict: dict[str, Any] | None = None
     tmp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
@@ -247,6 +268,7 @@ def rebuild_hmiproj_spec(
             base_project=base_path,
             force=bool(force),
             allow_unsafe_widgets=bool(allow_unsafe_widgets),
+            allow_partial=bool(allow_partial),
             transaction_mode=transaction_mode,
             align_z_value=bool(align_z_value),
             codec=codec,
@@ -257,10 +279,62 @@ def rebuild_hmiproj_spec(
         payload["base_project_auto_discovered"] = base_auto_discovered
         if capability_issues:
             payload["capability_issues"] = capability_issues
-        return payload
+        return attach_warning(payload, warning)
     finally:
         if tmp_dir_ctx is not None:
             tmp_dir_ctx.cleanup()
+
+
+def append_hmiproj_spec(
+    base_project: str | Path,
+    out_dir: str | Path,
+    *,
+    action: str,
+    screen: dict[str, Any] | None = None,
+    widgets: list[dict[str, Any]] | None = None,
+    target: str | int | None = None,
+    tag_bindings: list[dict[str, Any]] | None = None,
+    bindings: list[dict[str, Any]] | None = None,
+    project_name: str | None = None,
+    force: bool = False,
+    acknowledge_itp_open: bool = False,
+    codec: NativeSqliteCodec | None = None,
+) -> dict[str, Any]:
+    """Incrementally append a normal screen or widgets to an ``.hmiproj`` copy.
+
+    ``action="screen"`` adds one normal screen (widgets + i18n + images) and
+    ``action="widgets"`` appends widgets to an existing screen.  The base
+    project is never modified; a failure or a failed row-level audit leaves
+    ``out_dir`` untouched.
+    """
+    base_path = Path(base_project)
+    output_name = base_path.name
+    if project_name is not None and str(project_name).strip():
+        candidate = str(project_name).strip()
+        output_name = candidate if candidate.lower().endswith(".hmiproj") else f"{candidate}.hmiproj"
+    out_project = Path(out_dir) / output_name
+    hard_error, warning = check_itp_open(
+        base_path,
+        output_path=out_project,
+        acknowledge=bool(acknowledge_itp_open),
+    )
+    if hard_error is not None:
+        return hard_error
+
+    result = append_to_hmiproj(
+        base_path,
+        Path(out_dir),
+        action=action,
+        screen=screen,
+        widgets=widgets,
+        target=target,
+        tag_bindings=tag_bindings,
+        bindings=bindings,
+        project_name=project_name,
+        force=bool(force),
+        codec=codec,
+    )
+    return attach_warning(result, warning)
 
 
 def patch_hmiproj(
@@ -270,9 +344,18 @@ def patch_hmiproj(
     *,
     force: bool = False,
     copy_project_dir: bool = False,
+    acknowledge_itp_open: bool = False,
     codec: NativeSqliteCodec | None = None,
 ) -> dict[str, Any]:
     """Apply non-destructive surgical patch operations to an ``.hmiproj`` copy."""
+    hard_error, warning = check_itp_open(
+        Path(project_path),
+        output_path=Path(out_path),
+        acknowledge=bool(acknowledge_itp_open),
+    )
+    if hard_error is not None:
+        return hard_error
+
     result = apply_hmiproj_patch(
         Path(project_path),
         Path(out_path),
@@ -284,7 +367,7 @@ def patch_hmiproj(
     payload = result.to_dict()
     payload["ok"] = bool(result.audit.passed)
     payload["success"] = payload["ok"]
-    return payload
+    return attach_warning(payload, warning)
 
 
 def verify_hmiproj_simulator(
@@ -576,6 +659,7 @@ def import_plc_point_table(
     out_path: str | Path | None = None,
     update_existing: bool = False,
     force: bool = False,
+    acknowledge_itp_open: bool = False,
     codec: NativeSqliteCodec | None = None,
 ) -> dict[str, Any]:
     """Import a CSV / TSV / JSON PLC point table into DSL JSON or an ``.hmiproj`` copy.
@@ -606,9 +690,17 @@ def import_plc_point_table(
             if isinstance(c, dict) and c.get("name") and c.get("driver"):
                 existing_conns[str(c["name"])] = str(c["driver"])
 
+    itp_warning: dict[str, Any] | None = None
     if action == "apply_hmiproj":
         if project_path is None or out_path is None:
             raise ValueError("mode='apply_hmiproj' requires both 'project_path' and 'out_path'")
+        hard_error, itp_warning = check_itp_open(
+            Path(project_path),
+            output_path=Path(out_path),
+            acknowledge=bool(acknowledge_itp_open),
+        )
+        if hard_error is not None:
+            return hard_error
         active_codec = codec if codec is not None else NativeSqliteCodec()
         with active_codec.open_working_db(Path(project_path), write=False) as con:
             for cname, drv in con.execute(
@@ -672,7 +764,7 @@ def import_plc_point_table(
             ]
             op_results, _audit = apply_patch_on_connection(con, patch_ops)
             binding_results = [r.to_dict() for r in op_results]
-    return {
+    payload = {
         "ok": True,
         "mode": "apply_hmiproj",
         "source": str(src),
@@ -683,9 +775,11 @@ def import_plc_point_table(
         "bindings_applied": len(binding_results),
         "binding_results": binding_results,
     }
+    return attach_warning(payload, itp_warning)
 
 
 __all__ = [
+    "append_hmiproj_spec",
     "configure_hmiproj_subsystems",
     "export_hmiproj_spec",
     "import_plc_point_table",

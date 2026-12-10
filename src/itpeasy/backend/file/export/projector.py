@@ -318,7 +318,7 @@ class _ProjectorMixin:
                         ExportIssue(
                             code="GROUP_REQUIRES_PROVENANCE",
                             screen_list_id=record.screen_list_id,
-                            widget=project.screen_row_name(row_id) or f"row_{row_id}",
+                            widget=self._widget_label(props, row_id, project),
                             message=(
                                 f"Group row {row_id} needs the provenance side-car "
                                 "to be restored; skipped without it"
@@ -341,7 +341,7 @@ class _ProjectorMixin:
                         ExportIssue(
                             code="GROUP_CHILD_IDS_UNPARSED",
                             screen_list_id=record.screen_list_id,
-                            widget=project.screen_row_name(row_id) or f"row_{row_id}",
+                            widget=self._widget_label(props, row_id, project),
                             message=(
                                 f"Group row {row_id}: {exc}; child relationships "
                                 "are not recorded"
@@ -362,7 +362,7 @@ class _ProjectorMixin:
                     group_entry["parse_error"] = parse_error
                 provenance_entry["groups"].append(group_entry)
                 continue
-            label = self._widget_label(props, row_id)
+            label = self._widget_label(props, row_id, project)
             kind = self.class_kind.get(class_name or "")
             if kind is None:
                 skipped_widgets.append(
@@ -385,6 +385,7 @@ class _ProjectorMixin:
                     )
                 )
                 continue
+            label = self._dedupe_widget_name(label, widgets)
             widget, geom_issues = self._build_widget(
                 row_id,
                 class_name or "",

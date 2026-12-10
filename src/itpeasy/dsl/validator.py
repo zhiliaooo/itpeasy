@@ -1685,6 +1685,7 @@ def _validate_engineering_data(
 
     connection_names: dict[str, int] = {}
     connection_drivers: dict[str, str] = {}
+    raw_connections: set[str] = set()
     for index, conn in enumerate(connections):
         name = getattr(conn, "name", "")
         label = f"connections[{index}]"
@@ -1705,19 +1706,36 @@ def _validate_engineering_data(
             )
             continue
         connection_names[name] = index
-        driver = normalize_connection_driver(getattr(conn, "driver", ""))
-        if driver is None:
-            supported = ", ".join(sorted(SUPPORTED_CONNECTION_DRIVERS))
-            _engineering_issue(
-                errors, "UNSUPPORTED_CONNECTION_DRIVER",
-                f"Connection {name!r} has unsupported driver "
-                f"{getattr(conn, 'driver', None)!r} (supported: {supported}).",
-                widget=name,
-            )
-            continue
+        driver_mode = getattr(conn, "driver_mode", "vendor")
+        raw_mode = isinstance(driver_mode, str) and driver_mode.strip().lower() == "raw"
+        raw_driver = getattr(conn, "driver", None)
+        if raw_mode:
+            # Explicit passthrough opt-in: keep the vendor driver string as-is
+            # and skip the 18-driver whitelist / address-family checks.
+            if not isinstance(raw_driver, str) or not raw_driver.strip():
+                _engineering_issue(
+                    errors, "INVALID_CONNECTION_DRIVER",
+                    f"Raw connection {name!r} requires a non-empty 'driver'.",
+                    widget=name,
+                )
+                continue
+            driver = raw_driver.strip()
+            raw_connections.add(name)
+        else:
+            driver = normalize_connection_driver(raw_driver)
+            if driver is None:
+                supported = ", ".join(sorted(SUPPORTED_CONNECTION_DRIVERS))
+                _engineering_issue(
+                    errors, "UNSUPPORTED_CONNECTION_DRIVER",
+                    f"Connection {name!r} has unsupported driver "
+                    f"{raw_driver!r} (supported: {supported}; pass "
+                    "driver_mode='raw' for a passthrough driver).",
+                    widget=name,
+                )
+                continue
         connection_drivers[name] = driver
         interface = getattr(conn, "interface", None)
-        if driver in ETHERNET_CONNECTION_DRIVERS:
+        if not raw_mode and driver in ETHERNET_CONNECTION_DRIVERS:
             ip = getattr(conn, "ip", None)
             if not isinstance(ip, str) or not _is_valid_ipv4(ip):
                 _engineering_issue(
@@ -1746,7 +1764,7 @@ def _validate_engineering_data(
                     f"Connection {name!r} port must be in 1..65535 (got {port!r}).",
                     widget=name,
                 )
-        elif driver in SERIAL_CONNECTION_DRIVERS:
+        elif not raw_mode and driver in SERIAL_CONNECTION_DRIVERS:
             resolved_interface = (
                 interface.strip().upper()
                 if isinstance(interface, str) and interface.strip()
@@ -1921,7 +1939,7 @@ def _validate_engineering_data(
                     f"External tag {name!r} requires a non-empty 'address'.",
                     widget=name,
                 )
-            elif connection in connection_drivers:
+            elif connection in connection_drivers and connection not in raw_connections:
                 driver = connection_drivers[connection]
                 addr_base = getattr(tag, "address_base", 10)
                 try:

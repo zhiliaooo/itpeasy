@@ -143,6 +143,15 @@ def plan_execution_backend(
     effective_base = base_project or fb.get("default_base_project")
     needs_base = (norm_intent == "new_project") or (not project_path)
 
+    # UIPI diagnostics are built by the runtime helper so routing, focus, and
+    # paste all describe the same remediation steps (no auto-launch here).
+    uipi_guidance: dict[str, Any] | None = None
+    guidance_window = matched_win if matched_win is not None else (windows[0] if windows else None)
+    if guidance_window is not None and not bool(guidance_window.get("can_control", True)):
+        from itpeasy.runtime.launcher import uipi_recovery_guidance
+
+        uipi_guidance = uipi_recovery_guidance(guidance_window, project_path=project_path)
+
     file_blockers = list(file_issues)
     if needs_base and not effective_base:
         file_blockers.append(
@@ -238,6 +247,15 @@ def plan_execution_backend(
                 next_steps.append(
                     "No open InoTouchPad window detected yet; use mode='clipboard_only' (user presses Ctrl+V after opening ITP) or ask user to open ITP first."
                 )
+            elif uipi_guidance is not None:
+                notes = "; ".join(
+                    str(rec.get("note") or "")
+                    for rec in uipi_guidance.get("recommendations") or []
+                )
+                next_steps.append(
+                    "Auto-paste is blocked by a UIPI privilege mismatch; use mode='clipboard_only' so the user can press Ctrl+V, or: "
+                    f"{notes}."
+                )
             else:
                 next_steps.append(
                     "Auto-paste is not ready (UIPI or modal dialog); use mode='clipboard_only' so the user can press Ctrl+V in InoTouchPad (or run `itpeasy bridge install`)."
@@ -262,6 +280,7 @@ def plan_execution_backend(
         "file_backend_ready": file_ready,
         "default_base_project": effective_base,
         "auto_paste_ready": can_auto_paste,
+        "uipi_guidance": uipi_guidance,
         "reasons": reasons,
         "next_steps": next_steps,
         "capability_issues": cap_issues,

@@ -17,7 +17,12 @@ from itpeasy.version.registry import ProfileRegistry
 from .capture import capture_window_bgra, capture_window_png
 from .capture_undo import CaptureUndoMixin
 from .inputs import send_ctrl_key, send_key_sequence, send_raw_mouse_click
-from .launcher import find_itp_executable, launch_itp_process
+from .launcher import (
+    UIPI_PRIVILEGE_MISMATCH_MESSAGE,
+    find_itp_executable,
+    launch_itp_process,
+    uipi_recovery_guidance,
+)
 from .models import HistoryEntry
 from .project import ProjectApplyMixin
 from .screen import ScreenPasteMixin
@@ -37,10 +42,42 @@ from .window import (
     click_canvas_center,
     deselect_canvas,
     find_itp_windows,
+    find_process_dialogs,
+    find_project_windows,
     focus_window,
     get_current_desktop_name,
     get_foreground_info,
+    is_pid_alive,
 )
+
+
+class WindowSelection(tuple):
+    """``(window, reason)`` pair that may also carry a structured diagnostic.
+
+    Subclassing ``tuple`` keeps every historical ``win, reason = ...`` caller
+    working unchanged, while new callers can read ``selection.diagnostic``
+    (e.g. the UIPI recovery payload) without a second window lookup.
+    """
+
+    diagnostic: dict[str, Any] | None
+
+    def __new__(
+        cls,
+        window: WindowInfo | None,
+        reason: str | None,
+        diagnostic: dict[str, Any] | None = None,
+    ) -> "WindowSelection":
+        selection = super().__new__(cls, (window, reason))
+        selection.diagnostic = diagnostic
+        return selection
+
+    @property
+    def window(self) -> WindowInfo | None:
+        return self[0]
+
+    @property
+    def reason(self) -> str | None:
+        return self[1]
 
 
 class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
@@ -76,6 +113,7 @@ class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
         self._lock = threading.Lock()
         self._history: deque[HistoryEntry] = deque(maxlen=max_history)
         self._activity_log: deque[dict[str, Any]] = deque(maxlen=max_history)
+        self._last_window_diagnostic: dict[str, Any] | None = None
         self._status_callback = status_callback
         self._clipboard_writer = clipboard_writer
         if clipboard_reader is not None:
@@ -204,32 +242,48 @@ class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
         *,
         project_name: str | None = None,
         allow_modal: bool = False,
-    ) -> tuple[WindowInfo | None, str | None]:
+    ) -> WindowSelection:
+        self._last_window_diagnostic = None
         windows = self._window_finder()
         if not windows:
-            return None, (
+            return WindowSelection(
+                None,
                 "No visible InoTouchPad window found in this desktop session. "
-                "Ensure InoTouchPad is open and Bridge is running in your interactive Windows session."
+                "Ensure InoTouchPad is open and Bridge is running in your interactive Windows session.",
             )
         if project_name:
             needle = project_name.strip().lower()
             if needle:
                 matched = [w for w in windows if needle in w.title.lower()]
                 if not matched:
-                    return None, (
+                    return WindowSelection(
+                        None,
                         f"No open InoTouchPad window matches project {project_name!r} "
-                        f"(open windows: {[w.title for w in windows]})."
+                        f"(open windows: {[w.title for w in windows]}).",
                     )
                 windows = matched
         win = windows[0]
         if not win.can_control:
-            return None, (
-                "UIPI privilege mismatch: InoTouchPad is running with higher privileges than Bridge. "
-                "Relaunch Bridge as Administrator for automated Ctrl+V."
-            )
+            diagnostic = uipi_recovery_guidance(win)
+            self._last_window_diagnostic = diagnostic
+            return WindowSelection(None, UIPI_PRIVILEGE_MISMATCH_MESSAGE, diagnostic)
         if win.has_modal_dialog and not allow_modal:
-            return None, "InoTouchPad currently has a modal dialog open; aborting automated Ctrl+V."
-        return win, None
+            return WindowSelection(
+                None,
+                "InoTouchPad currently has a modal dialog open; aborting automated Ctrl+V.",
+            )
+        return WindowSelection(win, None)
+
+    def last_window_diagnostic(self) -> dict[str, Any] | None:
+        """Return the structured diagnostic from the most recent window selection.
+
+        Paste/apply flows keep their existing ``(window, reason)`` contract, so
+        callers that need the machine-readable UIPI payload read it here after
+        the action returns.  ``None`` means the last selection was not a UIPI
+        privilege mismatch.
+        """
+        with self._lock:
+            return dict(self._last_window_diagnostic) if self._last_window_diagnostic else None
 
     def focus_itp(
         self,
@@ -247,7 +301,8 @@ class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
                 kind="focus",
                 project_name=project_name,
             )
-            win, reason = self._select_safe_window(project_name=project_name)
+            selection = self._select_safe_window(project_name=project_name)
+            win, reason = selection.window, selection.reason
             if win is None:
                 self._emit_status(
                     "warning",
@@ -257,7 +312,7 @@ class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
                     kind="focus",
                     project_name=project_name,
                 )
-                return {
+                result: dict[str, Any] = {
                     "ok": False,
                     "focused": False,
                     "hwnd": None,
@@ -266,6 +321,10 @@ class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
                     "click": None,
                     "error": reason,
                 }
+                if selection.diagnostic is not None:
+                    result["error_code"] = selection.diagnostic["error_code"]
+                    result["recommendations"] = selection.diagnostic["recommendations"]
+                return result
             focused = bool(self._window_focuser(win.hwnd))
             click_info: dict[str, Any] | None = None
             if focused and click_canvas and self._canvas_clicker is not None:
@@ -476,6 +535,203 @@ class BridgeController(ScreenPasteMixin, ProjectApplyMixin, CaptureUndoMixin):
                 "window": None,
                 "auto_paste_ready": False,
                 "error": err,
+            }
+
+    def close_itp_project(
+        self,
+        project_path: str | Path,
+        *,
+        save: bool = True,
+        hwnd: int | None = None,
+        pid: int | None = None,
+        save_timeout_s: float = 8.0,
+        close_timeout_s: float = 15.0,
+    ) -> dict[str, Any]:
+        """Save (unless ``save=False``) and close the ITP window owning ``project_path``.
+
+        Safety: only a visible ``InoTouchPad`` window whose title names the
+        requested project is touched.  Multiple matches or a UIPI mismatch are
+        refused instead of guessed.  Requires the UIAccess Desktop Bridge when
+        ITP runs elevated.
+        """
+        with self._lock:
+            return self._close_itp_project_unlocked(
+                Path(str(project_path)).expanduser(),
+                save=save,
+                hwnd=hwnd,
+                pid=pid,
+                save_timeout_s=save_timeout_s,
+                close_timeout_s=close_timeout_s,
+            )
+
+    def _close_itp_project_unlocked(
+        self,
+        target: Path,
+        *,
+        save: bool,
+        hwnd: int | None,
+        pid: int | None,
+        save_timeout_s: float,
+        close_timeout_s: float,
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        windows = find_project_windows(target)
+        if hwnd is not None:
+            windows = [w for w in windows if w.hwnd == int(hwnd)]
+        if pid is not None:
+            windows = [w for w in windows if w.pid == int(pid)]
+        if not windows:
+            return {
+                "ok": True,
+                "closed": False,
+                "saved": False,
+                "already_closed": True,
+                "project": str(target),
+                "message": "目标工程当前没有在 InoTouchPad 中打开。",
+                "elapsed_s": round(time.monotonic() - started, 3),
+            }
+        if len(windows) > 1:
+            return {
+                "ok": False,
+                "error_code": "ITP_MULTIPLE_WINDOWS",
+                "error": (
+                    f"找到 {len(windows)} 个标题匹配 {target.name!r} 的 InoTouchPad 窗口；"
+                    "请传 hwnd 或 pid 指定要关闭的窗口。"
+                ),
+                "project": str(target),
+                "windows": [w.to_dict() for w in windows],
+                "elapsed_s": round(time.monotonic() - started, 3),
+            }
+
+        window = windows[0]
+        if not window.can_control:
+            diagnostic = uipi_recovery_guidance(window, project_path=target)
+            diagnostic.update(
+                {
+                    "action": "close_itp_project",
+                    "project": str(target),
+                    "window": window.to_dict(),
+                    "elapsed_s": round(time.monotonic() - started, 3),
+                }
+            )
+            return diagnostic
+
+        mtime_before = target.stat().st_mtime_ns if target.is_file() else None
+        dialogs_handled = 0
+        handled_hwnds: set[int] = set()
+        saved = False
+
+        def _handle_dialogs() -> int:
+            nonlocal dialogs_handled
+            count = 0
+            for dialog in find_process_dialogs(window.pid, main_hwnd=window.hwnd):
+                dhwnd = int(dialog["hwnd"])
+                if dhwnd in handled_hwnds:
+                    continue
+                handled_hwnds.add(dhwnd)
+                focus_window(dhwnd, maximize=False)
+                # Yes/Save is the default; Alt+Y covers Qt buttons with &Yes mnemonics.
+                try:
+                    self._key_sequence_sender(["alt+y"])
+                except (OSError, RuntimeError):
+                    pass
+                time.sleep(0.25)
+                if any(
+                    int(d["hwnd"]) == dhwnd
+                    for d in find_process_dialogs(window.pid, main_hwnd=window.hwnd)
+                ):
+                    focus_window(dhwnd, maximize=False)
+                    self._key_sequence_sender(["enter"])
+                dialogs_handled += 1
+                count += 1
+            return count
+
+        try:
+            if window.has_modal_dialog:
+                # A first-run/upgrade dialog disables the main window; clear it first.
+                _handle_dialogs()
+                time.sleep(0.3)
+
+            if not focus_window(window.hwnd, maximize=False):
+                return {
+                    "ok": False,
+                    "error_code": "ITP_FOCUS_FAILED",
+                    "error": f"无法将 InoTouchPad 窗口 {window.hwnd} 置前。",
+                    "project": str(target),
+                    "window": window.to_dict(),
+                    "elapsed_s": round(time.monotonic() - started, 3),
+                }
+
+            if save:
+                self._key_sequence_sender(["ctrl+s"])
+                save_deadline = time.monotonic() + max(0.5, float(save_timeout_s))
+                while time.monotonic() < save_deadline:
+                    if _handle_dialogs():
+                        continue
+                    if mtime_before is not None and target.is_file():
+                        if target.stat().st_mtime_ns != mtime_before:
+                            saved = True
+                            break
+                    time.sleep(0.2)
+                # Give a slow save a short settle window before closing.
+                time.sleep(0.4)
+
+            self._key_sequence_sender(["alt+f4"])
+            close_deadline = time.monotonic() + max(1.0, float(close_timeout_s))
+            closed = False
+            while time.monotonic() < close_deadline:
+                if not is_pid_alive(window.pid):
+                    closed = True
+                    break
+                _handle_dialogs()
+                time.sleep(0.3)
+
+            if closed and save and not saved and mtime_before is not None and target.is_file():
+                saved = target.stat().st_mtime_ns != mtime_before
+
+            if not closed:
+                return {
+                    "ok": False,
+                    "error_code": "ITP_CLOSE_TIMEOUT",
+                    "error": (
+                        f"已发送 Ctrl+S/Alt+F4，但 InoTouchPad 未在 {close_timeout_s:g}s 内退出；"
+                        "可能有未处理的模态对话框。"
+                    ),
+                    "saved": saved,
+                    "closed": False,
+                    "dialogs_handled": dialogs_handled,
+                    "project": str(target),
+                    "window": window.to_dict(),
+                    "elapsed_s": round(time.monotonic() - started, 3),
+                }
+
+            self._emit_status(
+                "success" if save else "warning",
+                "已保存并关闭 InoTouchPad" if save else "已关闭 InoTouchPad（未保存）",
+                str(target),
+                0.6,
+                kind="close",
+            )
+            return {
+                "ok": True,
+                "saved": bool(save and saved),
+                "closed": True,
+                "dialogs_handled": dialogs_handled,
+                "project": str(target),
+                "window": window.to_dict(),
+                "elapsed_s": round(time.monotonic() - started, 3),
+            }
+        except (OSError, RuntimeError) as exc:
+            return {
+                "ok": False,
+                "error_code": "ITP_INPUT_FAILED",
+                "error": f"向 InoTouchPad 发送按键失败：{exc}",
+                "saved": saved,
+                "closed": False,
+                "dialogs_handled": dialogs_handled,
+                "project": str(target),
+                "window": window.to_dict(),
+                "elapsed_s": round(time.monotonic() - started, 3),
             }
 
     def _discover_all_targets_unlocked(

@@ -334,6 +334,145 @@ _LAYOUT_CONTAINER_TYPES: frozenset[str] = frozenset(
 )
 _PAGE_WRAPPER_TYPES: frozenset[str] = frozenset({"DOCUMENT", "PAGE", "CANVAS"})
 
+#: Envelopes Ardot wraps around ``batch_read`` node payloads.
+_ROOT_ENVELOPE_KEYS: tuple[str, ...] = ("nodes", "data", "result")
+
+#: Ardot nests one ``PAGE`` node per page under a ``DOCUMENT`` root, so those
+#: page nodes are selectable candidates in addition to plain layout containers.
+_DOCUMENT_PAGE_CHILD_TYPES: frozenset[str] = _LAYOUT_CONTAINER_TYPES | {"PAGE", "CANVAS"}
+
+
+def _iter_root_nodes(obj: Any) -> list[dict[str, Any]]:
+    """Return candidate root node dicts at the top level of a submitted tree payload."""
+    if isinstance(obj, list):
+        return [item for item in obj if isinstance(item, dict)]
+    if not isinstance(obj, dict):
+        return []
+    nid = obj.get("id")
+    ntype = str(obj.get("type") or "").upper()
+    if ntype and isinstance(nid, str) and nid.strip():
+        return [obj]
+    for key in _ROOT_ENVELOPE_KEYS:
+        wrapped = obj.get(key)
+        if isinstance(wrapped, (list, dict)):
+            return _iter_root_nodes(wrapped)
+    # Ardot sometimes returns a ``{"<node_id>": {node}, ...}`` map instead of a list.
+    values = [v for v in obj.values() if isinstance(v, dict)]
+    if values and all(str(v.get("type") or "").upper() for v in values):
+        return values
+    return []
+
+
+def _node_metric(node: dict[str, Any], key: str) -> float | None:
+    """Read a numeric ``width``/``height`` from a node or its bounding box wrapper."""
+    val = node.get(key)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    for box_key in ("absoluteBoundingBox", "bounds", "rect"):
+        box = node.get(box_key)
+        if isinstance(box, dict):
+            box_val = box.get(key)
+            if isinstance(box_val, (int, float)) and not isinstance(box_val, bool):
+                return float(box_val)
+    return None
+
+
+def _node_box(node: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    x = _node_metric(node, "x")
+    y = _node_metric(node, "y")
+    width = _node_metric(node, "width")
+    height = _node_metric(node, "height")
+    if x is None or y is None or width is None or height is None:
+        return None
+    return x, y, width, height
+
+
+def _box_contains(
+    outer: tuple[float, float, float, float],
+    inner: tuple[float, float, float, float],
+) -> bool:
+    ox, oy, ow, oh = outer
+    ix, iy, iw, ih = inner
+    return ox <= ix and oy <= iy and ox + ow >= ix + iw and oy + oh >= iy + ih
+
+
+def _layered_containers(boxes: list[tuple[float, float, float, float] | None]) -> bool:
+    """True when a container is a full-width/height band inside a larger sibling.
+
+    Ardot designers often put a visual "content area" on top of a "main frame"
+    inside one page; such stacked bands compose a single screen and must not be
+    mistaken for multiple pages of a file.  Plain page grids, stacked pages at
+    identical coordinates, and oversized background frames do not qualify, so
+    real multi-page files still hit the selection gate.
+    """
+    if any(box is None for box in boxes):
+        return False
+    for i, outer in enumerate(boxes):
+        for j, inner in enumerate(boxes):
+            if i == j:
+                continue
+            assert outer is not None and inner is not None
+            if not _box_contains(outer, inner):
+                continue
+            ox, oy, ow, oh = outer
+            ix, iy, iw, ih = inner
+            if ow * oh <= iw * ih:
+                continue
+            if (ox == ix and ow == iw) or (oy == iy and oh == ih):
+                return True
+    return False
+
+
+def _collect_page_candidates(
+    obj: Any,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Detect a multi-page root and list its direct visible page containers.
+
+    Only roots typed ``PAGE``/``DOCUMENT``/``CANVAS`` qualify: a normal ``FRAME``
+    root that happens to contain several children is still a single screen and
+    must never be gated.  Layered full-width/height bands are sections of a
+    single page, not separate pages (see :func:`_layered_containers`).
+    """
+    for root in _iter_root_nodes(obj):
+        root_type = str(root.get("type") or "").upper()
+        if root_type not in _PAGE_WRAPPER_TYPES:
+            continue
+        children = root.get("children")
+        if not isinstance(children, list):
+            continue
+        allowed = (
+            _DOCUMENT_PAGE_CHILD_TYPES
+            if root_type == "DOCUMENT"
+            else _LAYOUT_CONTAINER_TYPES
+        )
+        candidates: list[dict[str, Any]] = []
+        boxes: list[tuple[float, float, float, float] | None] = []
+        for child in children:
+            if not isinstance(child, dict) or child.get("visible") is False:
+                continue
+            ctype = str(child.get("type") or "").upper()
+            if ctype not in allowed:
+                continue
+            cid = child.get("id")
+            if not isinstance(cid, str) or not cid.strip():
+                continue
+            kids = child.get("children")
+            candidates.append(
+                {
+                    "id": cid.strip(),
+                    "name": str(child.get("name") or ""),
+                    "width": _node_metric(child, "width"),
+                    "height": _node_metric(child, "height"),
+                    "child_count": len(kids) if isinstance(kids, list) else 0,
+                }
+            )
+            boxes.append(_node_box(child))
+        if len(candidates) > 1:
+            if root_type in ("PAGE", "CANVAS") and _layered_containers(boxes):
+                continue
+            return root, candidates
+    return None, []
+
 
 def _collect_layout_targets(obj: Any) -> list[str]:
     """Return container node IDs valid for Ardot ``capture_layout(parentId=...)``.
@@ -973,6 +1112,77 @@ class ImportSessionManager:
             },
         }
 
+    def _page_selection_gate(
+        self,
+        state: SessionState,
+        *,
+        parsed: Any,
+        raw_text: str,
+    ) -> dict[str, Any] | None:
+        """Stop multi-page tree submissions and ask the user to pick one page.
+
+        The full-file tree is staged on disk for inspection only; it is never
+        registered as the session ``tree`` artifact, so ``compile`` stays
+        blocked by ``INCOMPLETE_SESSION`` until a single-page tree arrives.
+        """
+        root, candidates = _collect_page_candidates(parsed)
+        if root is None or len(candidates) <= 1:
+            return None
+
+        sdir = self._session_dir(state.session_id)
+        art_dir = sdir / "artifacts"
+        art_dir.mkdir(parents=True, exist_ok=True)
+        seq = len(list(art_dir.glob("tree_page_gate_*.json"))) + 1
+        staged = art_dir / f"tree_page_gate_{seq:02d}.json"
+        staged.write_text(raw_text, encoding="utf-8")
+
+        root_id = str(root.get("id") or "").strip()
+        root_name = str(root.get("name") or "")
+        root_type = str(root.get("type") or "").upper()
+        count = len(candidates)
+        canvas = f"{int(round(state.canvas_width))}x{int(round(state.canvas_height))}"
+        return {
+            "ok": False,
+            "needs_user_input": True,
+            "error_code": "PAGE_SELECTION_REQUIRED",
+            "error": (
+                f"Submitted tree root {root_id or '<unknown>'} is a {root_type or 'PAGE'} containing "
+                f"{count} visible page container(s); import one page at a time instead of the whole file."
+            ),
+            "session_id": state.session_id,
+            "source": state.source,
+            "file_url": state.file_url,
+            "tree_root": {"id": root_id, "name": root_name, "type": root_type},
+            "page_candidate_count": count,
+            "page_candidates": candidates,
+            "question": (
+                f"提交的是多页设计文件（根节点 {root_id or '<unknown>'} · {root_type or 'PAGE'}，"
+                f"包含 {count} 个可见页面容器）。请先向用户确认要导入的目标页，严禁直接编译整份文件；"
+                "确认目标页后，用该页的 node_id 重新调用 "
+                "itp_import_session(action='start', source='ardot', file_url=..., "
+                "node_id=<page_frame_id>, canvas=...)。"
+            ),
+            "how_to_answer": {
+                "tool": "itp_import_session",
+                "arguments": {
+                    "action": "start",
+                    "source": state.source,
+                    "file_url": state.file_url,
+                    "node_id": "<page_frame_id>",
+                    "canvas": canvas,
+                },
+                "instruction": (
+                    "Pick the target page from page_candidates, then restart the session with "
+                    "that page frame's node_id; do not reuse this session for the full-file tree."
+                ),
+            },
+            "staged_tree_path": str(staged),
+            "note": (
+                "The full-file tree was staged for inspection only and is NOT registered as the "
+                "session 'tree' artifact; compile remains blocked by INCOMPLETE_SESSION."
+            ),
+        }
+
     def start(
         self,
         *,
@@ -1245,6 +1455,13 @@ class ImportSessionManager:
                     "note": "Type decisions recorded; call action='compile' again to apply them.",
                 },
             )
+
+        # Multi-page guard: a PAGE/DOCUMENT/CANVAS root carrying more than one
+        # visible page container must not be silently imported as a single screen.
+        if kind == "tree":
+            page_gate = self._page_selection_gate(state, parsed=parsed, raw_text=raw_text)
+            if page_gate is not None:
+                return page_gate
 
         # Basic sanity checks per artifact kind
         diagnostics: dict[str, Any] = {}

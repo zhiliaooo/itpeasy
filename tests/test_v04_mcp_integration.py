@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from itpeasy.backend.file.codec import (
     HmiprojCodecError,
@@ -15,6 +16,7 @@ from itpeasy.backend.file.codec import (
 from itpeasy.mcp_server.server import (
     LOCAL_ONLY_TOOLS,
     MCPDispatcher,
+    TOOL_DEFINITIONS,
     _tool_needs_desktop_bridge,
 )
 from itpeasy.runtime.controller import BridgeController
@@ -178,6 +180,52 @@ class TestV04McpIntegration(unittest.TestCase):
             log_names = {d["Name"] for d in read_data["data_logs"]}
             self.assertIn("ProdLog", log_names)
             self.assertEqual(read_data["mqtt"]["broker"]["host"], "192.168.1.50")
+
+
+class TestRebuildAllowPartialWiring(unittest.TestCase):
+    """v0.7.5 D1: ``itp_hmiproj_rebuild`` exposes and forwards ``allow_partial``."""
+
+    def _call(self, **extra: object) -> tuple[dict, mock.Mock]:
+        dispatcher = MCPDispatcher(controller=_fake_controller())
+        with mock.patch(
+            "itpeasy.mcp_server.server.rebuild_hmiproj_spec",
+            return_value={"ok": True},
+        ) as rebuild:
+            resp = dispatcher.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "itp_hmiproj_rebuild",
+                        "arguments": {
+                            "spec": "spec.json",
+                            "out_dir": "out",
+                            **extra,
+                        },
+                    },
+                }
+            )
+        assert resp is not None
+        self.assertFalse(resp["result"]["isError"])
+        return json.loads(resp["result"]["content"][0]["text"]), rebuild
+
+    def test_schema_advertises_allow_partial_default_false(self) -> None:
+        tool = next(
+            t for t in TOOL_DEFINITIONS if t["name"] == "itp_hmiproj_rebuild"
+        )
+        prop = tool["inputSchema"]["properties"]["allow_partial"]
+        self.assertEqual(prop["type"], "boolean")
+        self.assertFalse(prop["default"])
+        self.assertIn("clear", prop["description"].lower())
+
+    def test_dispatcher_forwards_allow_partial_true(self) -> None:
+        _, rebuild = self._call(allow_partial=True)
+        self.assertIs(rebuild.call_args.kwargs["allow_partial"], True)
+
+    def test_dispatcher_forwards_allow_partial_default_false(self) -> None:
+        _, rebuild = self._call()
+        self.assertIs(rebuild.call_args.kwargs["allow_partial"], False)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,19 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.5] - 2026-12-10
+
+### 真实现场工程增量编辑、EIPTagsAccess 透传与 ITP 保存关闭闭环
+- **已有工程增量追加（`itp_hmiproj_append`）**：新增 `action="screen"|"widgets"`，在已有 `.hmiproj` 副本上追加普通画面或控件；旧 `ScreenList/Screen/Connections/Tags/i18n` 行逐字节不变（逐表 SHA-256 审计），自动写 i18n、图片、导航解析，并按项目已有 `Tags.Name` 绑定 `tagId`；失败不留半成品。
+- **`bind_control_tag` 自动补齐**：控件缺少 `tagId` 时按编译器顺序插入；BitButton 绑位标签自动补 `writeTagMode=3`/`animated`，已有非 3 模式仍拒绝。
+- **EIPTagsAccess / raw 驱动透传**：`ConnectionSpec.driver_mode="raw"`，校验/导出/点表全链路保留原始驱动与 `LREAL/REAL/BOOL` 符号地址；坏 BLOB 仍非致命记入 `unsupported_connections`。
+- **导出与 patch 命名对齐**：导出控件名优先数据库 `Screen.Name`，重名按 Id 稳定去重；`patch` 可直接用导出名绑定。
+- **rebuild 安全门禁**：部分 spec 会清空未列出画面时默认拒绝，`allow_partial=true` 显式放行。
+- **多页 PAGE 导入选页门禁**：提交多页 `PAGE/DOCUMENT/CANVAS` 树时返回 `PAGE_SELECTION_REQUIRED` 与页面候选，compile 继续被完整性门禁拦住。
+- **UIPI 结构化恢复建议**：权限不匹配时返回 `UIPI_PRIVILEGE_MISMATCH` 与「非提权重启 ITP / 安装 UIAccess 桥 / clipboard_only」三条建议。
+- **写库前 ITP 占用防护**：文件锁检测（`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION`）+ ITP 窗口标题匹配；输出被 ITP 打开时默认阻断 `ITP_PROJECT_OPEN`，源工程打开仅警告；新增 `itp_close_itp` 一键 `Ctrl+S` 保存并 `Alt+F4` 关闭，处理保存确认框并验证进程退出。MCP 工具总数 29。
+- 全量回归 **1,366 项**全部通过（1 项平台 skip）。
+
 ## [0.7.4] - 2026-12-10
 
 ### 原生控件直出、透明字段识别与确认门禁扩展

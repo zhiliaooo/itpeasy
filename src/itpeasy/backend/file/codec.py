@@ -28,6 +28,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from typing import Any, Iterator
 
@@ -69,6 +70,73 @@ class HmiprojKeyMissingError(HmiprojCodecError):
 
 class HmiprojSafetyError(HmiprojCodecError):
     """Raised when a write target violates the read-only safety guard."""
+
+
+_ERROR_SHARING_VIOLATION = 32
+_ERROR_LOCK_VIOLATION = 33
+_GENERIC_READ = 0x80000000
+_GENERIC_WRITE = 0x40000000
+_OPEN_EXISTING = 3
+_FILE_ATTRIBUTE_NORMAL = 0x80
+_INVALID_HANDLE_VALUE = -1
+
+
+def _win32_file_is_locked(path: Path) -> bool:
+    """Probe exclusive read/write access via ``CreateFileW`` (``dwShareMode=0``)."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file_w = kernel32.CreateFileW
+    create_file_w.argtypes = (
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    )
+    create_file_w.restype = ctypes.c_void_p
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (ctypes.c_void_p,)
+    close_handle.restype = ctypes.c_int
+
+    handle = create_file_w(
+        str(path),
+        _GENERIC_READ | _GENERIC_WRITE,
+        0,
+        None,
+        _OPEN_EXISTING,
+        _FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    if handle is None or handle == ctypes.c_void_p(_INVALID_HANDLE_VALUE).value:
+        return ctypes.get_last_error() in (
+            _ERROR_SHARING_VIOLATION,
+            _ERROR_LOCK_VIOLATION,
+        )
+    close_handle(handle)
+    return False
+
+
+def ensure_not_locked(path: Path) -> None:
+    """Refuse to touch a project file that another process holds open.
+
+    ITP keeps the ``.hmiproj`` exclusively open while editing; replacing it on
+    disk either fails or is silently undone by ITP's next save.  The probe only
+    treats ``ERROR_SHARING_VIOLATION`` / ``ERROR_LOCK_VIOLATION`` as locked, so
+    missing or read-only files and non-Windows hosts are unaffected.
+    """
+    if sys.platform != "win32":
+        return
+    target = Path(path)
+    if not target.exists():
+        return
+    if _win32_file_is_locked(target):
+        raise HmiprojCodecError(
+            f"工程当前被其它进程占用（通常是 InoTouchPad 正在打开）：{target}；"
+            "请先关闭 ITP 后重试。"
+        )
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -349,6 +417,7 @@ class NativeSqliteCodec:
         out_path = Path(plain_out)
         if not src_path.is_file():
             raise HmiprojCodecError(f"source project not found: {src_path}")
+        ensure_not_locked(src_path)
         ensure_write_target_allowed(src=src_path, out=out_path, force=force)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -383,11 +452,14 @@ class NativeSqliteCodec:
         out_path = Path(encrypted_out)
         if not plain_path.is_file():
             raise HmiprojCodecError(f"plaintext database not found: {plain_path}")
+        ensure_not_locked(plain_path)
         ensure_write_target_allowed(
             src=Path(source_guard) if source_guard is not None else plain_path,
             out=out_path,
             force=force,
         )
+        if out_path.exists():
+            ensure_not_locked(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix=".itpeasy-enc-", dir=str(out_path.parent)) as tmp:
@@ -424,12 +496,15 @@ class NativeSqliteCodec:
         src_path = Path(src)
         if not src_path.is_file():
             raise HmiprojCodecError(f"source project not found: {src_path}")
+        ensure_not_locked(src_path)
         out_path: Path | None = None
         if write:
             if out is None:
                 raise HmiprojCodecError("open_working_db(write=True) requires an explicit out path")
             out_path = Path(out)
             ensure_write_target_allowed(src=src_path, out=out_path, force=force)
+            if out_path.exists():
+                ensure_not_locked(out_path)
 
         with tempfile.TemporaryDirectory(prefix="itpeasy_workdb_") as tmp:
             plain_work = Path(tmp) / "work.db"
