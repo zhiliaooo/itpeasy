@@ -2,6 +2,17 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.8] - 2026-12-11
+
+### 离线导出补齐控件变量名绑定（`tag`）与未解析告警
+- **缺陷**：`itp_hmiproj_export` / `HmiprojExporter` 导出的控件只有原生 `tag_id`（`Tags.Id`），`tag` 恒为 `null`；`tags[]` 条目也不带 Id，外部无法把 `tag_id` join 回变量名。
+- **修复**（`backend/file/export/reader.py`、`widgets.py`、`projector.py`、`exporter.py`、`app/file_ops.py`）：新增只读 `Tags.Id → Name` 查询，投影时对 `tag_id > 0` 且能解析到非空 `Tags.Name` 的控件回填 `WidgetSpec.tag = 变量名`，`tag_id` 原样保留；`tag_id` 为 `-1/0`、Tags 行缺失或名为空时保持 `tag=null`，绝不臆造名字。`tags[]` 字段契约与 `TagSpec` 模型均未改动。
+- **覆盖范围**：`screen_id` 单屏导出始终回填（ScreenSpec 不携带 `tags[]`）；整工程导出在 `include_engineering_data=true` 且工程数据导出成功时回填，并按实际写入 `tags[]` 的变量名过滤，保证 `tag` 一定能 join 回同文件变量表。`include_engineering_data=false` 时保持 `tag=null` + `tag_id`，避免产出会被 `validate_project` 判为 `UNKNOWN_WIDGET_TAG` 的自相矛盾 `ProjectSpec`。
+- **未解析统计**：导出报告新增 warning `TAG_ID_UNRESOLVED`（每屏一条，列出无法解析的 `tagId`），仅在本次实际尝试解析时产生。
+- **只读保证**：取名统一走 `codec.query`（原生桥 `read_only=True`），单屏导出与整工程导出的新增查询都不会打开写事务或改动源工程。
+- **重构**：`_build_widget` 与 `ENVELOPE_PROPERTY_KEYS` 从 `projector.py` 迁入新模块 `export/widgets.py`（包根 `ENVELOPE_PROPERTY_KEYS` 公共命名保持不变），`projector.py` 保持 800 行上限内；`tests/test_export_split.py` 模块清单同步加入 `widgets`。
+- **回归测试**：新增 `tests/test_hmiproj_export.py::TestWidgetTagNameBackfill` 6 项（单屏/整工程回填、未解析与 `-1` 保持 null、`include_engineering_data` 开/关、`read_tag_names` 过滤 `<Undefined>`/空名）。全量 `unittest discover` **1,441 项通过、1 项平台跳过、0 失败（94.655s）**。
+
 ## [0.7.7] - 2026-12-11
 
 ### 性能优化第三批：编译/模拟器固定等待调优与「同一工程文件」单实例门禁

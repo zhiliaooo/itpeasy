@@ -142,7 +142,6 @@ from .models import (
     ScreenRefArgs,
     WidgetGeometry,
 )
-from .projector import ENVELOPE_PROPERTY_KEYS
 from .reader import SYSTEM_SCREEN_ID_START
 from .variants import (
     _json_value,
@@ -150,6 +149,7 @@ from .variants import (
     _qpalette_json,
     _variant_envelope,
 )
+from .widgets import ENVELOPE_PROPERTY_KEYS
 
 __all__ = [
     "ACTIVATE_SCREEN_BY_NUMBER_ACTION_TYPE",

@@ -47,8 +47,30 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
         self.class_kind = build_class_kind_map(self.catalog)
         self.qt_major = qt_major
 
-    def export_project(self, path: Path) -> ExportResult:
-        """Export every exportable screen of the project into a ``ProjectSpec``."""
+    def read_tag_names(self, path: Path) -> dict[int, str]:
+        """Return the read-only ``Tags.Id -> Name`` map (positive ids only).
+
+        Exposed for the app layer, which scopes widget ``tag`` bindings to the
+        variables embedded in the same exported spec.  Never writes the file.
+        """
+
+        return self._read_tag_names(Path(path))
+
+    def export_project(
+        self,
+        path: Path,
+        *,
+        tag_names_by_id: dict[int, str] | None = None,
+    ) -> ExportResult:
+        """Export every exportable screen of the project into a ``ProjectSpec``.
+
+        ``tag_names_by_id`` optionally resolves each widget's native
+        ``tag_id`` to ``WidgetSpec.tag``.  It is supplied by the app layer only
+        when the exported spec also embeds ``tags[]`` (engineering data), so a
+        standalone ``ProjectSpec`` never references undeclared variables and
+        still passes :func:`validate_project`.  Without it every widget keeps
+        ``tag=None`` and the raw ``tag_id``.
+        """
 
         path = Path(path)
         project = HmiprojProject(codec=self.codec, path=path, qt_major=self.qt_major)
@@ -137,6 +159,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
                 widgets_by_row=widgets_by_row,
                 provenance_entry=provenance_entry,
                 row_names=row_names,
+                tag_names_by_id=tag_names_by_id,
             )
             group.append(screen_obj)
             screens_by_id[record.screen_list_id] = screen_obj
@@ -206,6 +229,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
             raise HmiprojExportError(f"ScreenList.Id={int(screen_list_id)} does not exist")
         names_by_id = {rid: rec.name for rid, rec in records.items()}
         script_names = self._read_script_names(path)
+        tag_names_by_id = self._read_tag_names(path)
         reason = self._screen_skip_reason(record)
         if reason is not None:
             raise HmiprojExportError(
@@ -236,6 +260,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
             widgets_by_row=widgets_by_row,
             provenance_entry=provenance_entry,
             row_names=row_names,
+            tag_names_by_id=tag_names_by_id,
         )
         self._attach_events(
             path,

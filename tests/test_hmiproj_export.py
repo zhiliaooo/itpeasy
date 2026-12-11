@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections import Counter
 from pathlib import Path
 import shutil
@@ -48,6 +49,7 @@ from itpeasy.qt.datastream import (  # noqa: E402
     QFontValue,
     QVariantValue,
     WidgetProperty,
+    encode_property_stream,
 )
 
 VENDOR_DLL = Path("D:/Application/InoTouchPad/sqlite3.dll")
@@ -489,6 +491,229 @@ class TestWidgetNameExport(unittest.TestCase):
         self.assertEqual(
             [entry["widget_name"] for entry in provenance["widgets"]],
             ["输入_11", "输入_11_2"],
+        )
+
+
+class TestWidgetTagNameBackfill(unittest.TestCase):
+    """Exported widgets must carry the ``Tags.Name`` for their native ``tagId``.
+
+    The DSL binds variables by name (``WidgetSpec.tag``); the native database
+    only stores the numeric ``Tags.Id``.  Projection therefore has to join the
+    two so a downstream rebuild/agent can reference ``tag``/``tag_id`` without
+    guessing.  These tests drive a real stdlib SQLite database through the
+    plain-codec double, so they run without the vendor 32-bit DLL.
+    """
+
+    _SCHEMA = (
+        'CREATE TABLE "ScreenFolder" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);'
+        'CREATE TABLE "ScreenList" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, '
+        '"Data" BLOB, "FolderId" INTEGER, "Password" BLOB);'
+        'CREATE TABLE "Screen" ("Id" INTEGER PRIMARY KEY, "ScreenId" INTEGER, '
+        '"Name" TEXT, "ClassName" TEXT, "Data" BLOB);'
+        'CREATE TABLE "function" ("Id" INTEGER PRIMARY KEY, "TableId" INTEGER, '
+        '"Sender" INTEGER, "Signal" TEXT, "Slot" TEXT, "Args" TEXT);'
+        'CREATE TABLE "Tags" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, '
+        '"ConnectionId" INTEGER, "DataType" INTEGER, "Address" TEXT);'
+    )
+
+    class _PlainSqliteCodec:
+        """Minimal read-only codec double: runs the generated SQL as-is."""
+
+        def query(self, path: Path, sql: str) -> list[list[str | None]]:
+            connection = sqlite3.connect(str(path))
+            try:
+                rows = connection.execute(sql).fetchall()
+            finally:
+                connection.close()
+            return [
+                [None if value is None else str(value) for value in row]
+                for row in rows
+            ]
+
+    @staticmethod
+    def _widget_blob(tag_id: int) -> bytes:
+        return encode_property_stream(
+            [
+                WidgetProperty("geometry", 20, 0, (0.0, 0.0, 100.0, 30.0)),
+                WidgetProperty("pos", 26, 0, (0.0, 0.0)),
+                WidgetProperty("tagId", 2, 0, tag_id),
+            ],
+            qt_major=4,
+        )
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "tag_binding.hmiproj"
+        connection = sqlite3.connect(self.db)
+        try:
+            connection.executescript(self._SCHEMA)
+            connection.executemany(
+                'INSERT INTO "ScreenFolder" ("Id", "Name") VALUES (?, ?)',
+                [(-1, "<Undefined>"), (1, "Popup Screens")],
+            )
+            connection.executemany(
+                'INSERT INTO "ScreenList" ("Id", "Name", "Data", "FolderId", "Password") '
+                "VALUES (?, ?, NULL, ?, NULL)",
+                [(-1, "meta", -1), (1, "画面_1", -1)],
+            )
+            connection.executemany(
+                'INSERT INTO "Screen" ("Id", "ScreenId", "Name", "ClassName", "Data") '
+                "VALUES (?, ?, ?, ?, ?)",
+                [
+                    # Bound to an existing tag, bound to a missing tag, unbound.
+                    (1, 1, "输入_11", "Button", self._widget_blob(6)),
+                    (2, 1, "显示_12", "TextField", self._widget_blob(99)),
+                    (3, 1, "指示_13", "Button", self._widget_blob(-1)),
+                ],
+            )
+            connection.executemany(
+                'INSERT INTO "Tags" ("Id", "Name", "ConnectionId", "DataType", "Address") '
+                "VALUES (?, ?, 0, 3, NULL)",
+                [(-1, "<Undefined>"), (6, "D 5"), (7, "   "), (8, "未导出")],
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.exporter = HmiprojExporter(
+            codec=self._PlainSqliteCodec(), catalog=_mini_catalog()
+        )
+
+    def _tags_by_id(self) -> dict[int, str]:
+        connection = sqlite3.connect(self.db)
+        try:
+            rows = connection.execute(
+                'SELECT Id, Name FROM "Tags" WHERE Id > 0'
+            ).fetchall()
+        finally:
+            connection.close()
+        return {int(row_id): str(name) for row_id, name in rows}
+
+    def _assert_binding(self, widgets: list[WidgetSpec]) -> None:
+        by_name = {widget.name: widget for widget in widgets}
+        tags = self._tags_by_id()
+
+        bound = by_name["输入_11"]
+        self.assertEqual(bound.tag, "D 5")
+        self.assertEqual(bound.tag, tags[bound.tag_id])
+        self.assertEqual(bound.tag_id, 6)
+
+        unresolved = by_name["显示_12"]
+        self.assertIsNone(unresolved.tag)
+        self.assertEqual(unresolved.tag_id, 99)
+
+        unbound = by_name["指示_13"]
+        self.assertIsNone(unbound.tag)
+        self.assertEqual(unbound.tag_id, -1)
+
+    def test_project_export_binds_widget_tag_by_name(self) -> None:
+        result = self.exporter.export_project(
+            self.db, tag_names_by_id=self.exporter.read_tag_names(self.db)
+        )
+        screen = next(
+            item for item in result.spec["screens"] if item["screen_id"] == 1
+        )
+        widgets = [WidgetSpec.from_dict(widget) for widget in screen["widgets"]]
+        self._assert_binding(widgets)
+        raw = next(
+            widget for widget in screen["widgets"] if widget["name"] == "输入_11"
+        )
+        self.assertEqual(raw["tag"], "D 5")
+        self.assertEqual(raw["tag_id"], 6)
+
+        unresolved = [
+            warning
+            for warning in result.report()["warnings"]
+            if warning["code"] == "TAG_ID_UNRESOLVED"
+        ]
+        self.assertEqual(len(unresolved), 1)
+        self.assertIn("99", unresolved[0]["message"])
+
+    def test_project_export_without_tag_map_keeps_tag_null(self) -> None:
+        # A standalone ProjectSpec declares no ``tags[]``; filling ``tag``
+        # would make validate_project report UNKNOWN_WIDGET_TAG, so the map
+        # is opt-in and only supplied when engineering data is embedded.
+        result = self.exporter.export_project(self.db)
+        screen = next(
+            item for item in result.spec["screens"] if item["screen_id"] == 1
+        )
+        by_name = {widget["name"]: widget for widget in screen["widgets"]}
+        self.assertIsNone(by_name["输入_11"]["tag"])
+        self.assertEqual(by_name["输入_11"]["tag_id"], 6)
+        self.assertNotIn(
+            "TAG_ID_UNRESOLVED",
+            [warning["code"] for warning in result.report()["warnings"]],
+        )
+
+    def test_export_hmiproj_spec_joins_embedded_tags(self) -> None:
+        from unittest import mock
+
+        from itpeasy.app import file_ops
+        from itpeasy.backend.file.eng_export import EngineeringExportResult
+
+        eng = EngineeringExportResult(
+            connections=(),
+            tags=({"name": "D 5", "data_type": "Int16"},),
+            alarms=(),
+            unsupported_connections=(),
+            warnings=(),
+            stats={"tags": 1},
+        )
+
+        class _FileOpsCodec(self._PlainSqliteCodec):
+            def open_working_db(self, *args, **kwargs):  # pragma: no cover
+                raise AssertionError("file_ops must patch the engineering export")
+
+        with mock.patch.object(
+            file_ops, "export_engineering_data", return_value=eng
+        ):
+            payload = file_ops.export_hmiproj_spec(
+                self.db, include_spec=True, codec=_FileOpsCodec()
+            )
+
+        screen = next(
+            item for item in payload["spec"]["screens"] if item["screen_id"] == 1
+        )
+        by_name = {widget["name"]: widget for widget in screen["widgets"]}
+        self.assertEqual(by_name["输入_11"]["tag"], "D 5")
+        self.assertEqual(by_name["输入_11"]["tag_id"], 6)
+        # The join only covers variables that are actually embedded.
+        self.assertEqual([tag["name"] for tag in payload["spec"]["tags"]], ["D 5"])
+
+    def test_export_hmiproj_spec_without_engineering_data_keeps_tag_null(self) -> None:
+        from itpeasy.app import file_ops
+
+        payload = file_ops.export_hmiproj_spec(
+            self.db,
+            include_spec=True,
+            include_engineering_data=False,
+            codec=self._PlainSqliteCodec(),
+        )
+        screen = next(
+            item for item in payload["spec"]["screens"] if item["screen_id"] == 1
+        )
+        by_name = {widget["name"]: widget for widget in screen["widgets"]}
+        self.assertIsNone(by_name["输入_11"]["tag"])
+        self.assertEqual(by_name["输入_11"]["tag_id"], 6)
+        self.assertNotIn("tags", payload["spec"])
+
+    def test_screen_export_binds_widget_tag_by_name(self) -> None:
+        result = self.exporter.export_screen(self.db, 1)
+        widgets = [WidgetSpec.from_dict(widget) for widget in result.spec["widgets"]]
+        self._assert_binding(widgets)
+        raw = next(
+            widget for widget in result.spec["widgets"] if widget["name"] == "输入_11"
+        )
+        self.assertEqual(raw["tag"], "D 5")
+        self.assertEqual(
+            [warning["code"] for warning in result.report()["warnings"]],
+            ["TAG_ID_UNRESOLVED"],
+        )
+
+    def test_read_tag_names_skips_undefined_and_blank_rows(self) -> None:
+        self.assertEqual(
+            self.exporter._read_tag_names(self.db),
+            {6: "D 5", 8: "未导出"},
         )
 
 

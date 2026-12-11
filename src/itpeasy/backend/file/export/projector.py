@@ -11,39 +11,15 @@ from itpeasy.dsl.models import ActionSpec, CanvasSpec, ScreenSpec, WidgetSpec
 from itpeasy.qt.datastream import (
     QBrushValue,
     QColorValue,
-    WidgetProperty,
     encode_property_stream,
 )
 
 from ..models import ScreenKind
 from ..project import HmiprojProject, HmiprojProjectError, parse_group_child_ids
 from ..serialize import BUILTIN_NAV_PARAM
-from .geometry import extract_widget_geometry
 from .mapping import SLOT_TO_ACTION, _group_event_rows, map_function_row, parse_screen_ref_args
-from .models import ExportIssue, MappedEventRow, WidgetGeometry
-from .variants import _json_value
-
-
-#: Envelope/preamble property keys shared by every widget stream.  They are
-#: produced by the compiler (or ITP itself), carry no user-facing value, and
-#: are excluded from ``WidgetSpec.extra``.  ``geometry``/``pos``/``rect``/
-#: ``line`` are consumed by the geometry recovery instead.
-ENVELOPE_PROPERTY_KEYS = frozenset(
-    {
-        "className",
-        "section",
-        "id",
-        "objectName",
-        "transform",
-        "sceneBoundingRect",
-        "zValue",
-        "childIds",
-        "geometry",
-        "pos",
-        "rect",
-        "line",
-    }
-)
+from .models import ExportIssue, MappedEventRow
+from .widgets import build_widget
 
 
 class _ProjectorMixin:
@@ -102,6 +78,7 @@ class _ProjectorMixin:
         issues: list[ExportIssue],
         widgets_by_row: dict[int, dict[str, Any]],
         provenance_entry: dict[str, Any] | None = None, row_names: dict[int, str] | None = None,
+        tag_names_by_id: dict[int, str] | None = None,
     ) -> ScreenSpec:
         """Build one screen; events are attached later, then to_dict serialises."""
 
@@ -303,6 +280,7 @@ class _ProjectorMixin:
 
         widgets: list[WidgetSpec] = []
         occurrence_counter: Counter[str] = Counter()
+        unresolved_tag_ids: set[int] = set()
         for row_id, class_name, props in project.widget_properties(record.screen_list_id):
             if class_name == "Group":
                 if provenance_entry is None:
@@ -386,14 +364,21 @@ class _ProjectorMixin:
                 )
                 continue
             label = self._dedupe_widget_name(label, widgets)
-            widget, geom_issues = self._build_widget(
-                row_id,
-                class_name or "",
+            widget, geom_issues = build_widget(
                 kind,
                 label,
                 props,
                 record.screen_list_id,
+                tag_names_by_id=tag_names_by_id,
             )
+            if (
+                tag_names_by_id is not None
+                and widget.tag_id > 0
+                and widget.tag is None
+            ):
+                # A real native binding whose Tags row is gone or unreadable.
+                # Keep tag null (never invent a name) and report once per id.
+                unresolved_tag_ids.add(widget.tag_id)
             widgets.append(widget)
             widgets_by_row[row_id] = {
                 "widget": widget,
@@ -413,6 +398,20 @@ class _ProjectorMixin:
                     }
                 )
             issues.extend(geom_issues)
+
+        if unresolved_tag_ids:
+            ids = ", ".join(str(tag_id) for tag_id in sorted(unresolved_tag_ids))
+            issues.append(
+                ExportIssue(
+                    code="TAG_ID_UNRESOLVED",
+                    screen_list_id=record.screen_list_id,
+                    widget=None,
+                    message=(
+                        f"screen {record.name!r}: tagId(s) [{ids}] do not resolve "
+                        "to a Tags row; WidgetSpec.tag left null"
+                    ),
+                )
+            )
 
         screen = ScreenSpec(
             widgets=widgets,
@@ -435,68 +434,6 @@ class _ProjectorMixin:
             i18n_fonts_hex=i18n_fonts_hex,
         )
         return screen
-
-    def _build_widget(
-        self,
-        row_id: int,
-        class_name: str,
-        kind: str,
-        label: str,
-        props: list[WidgetProperty],
-        screen_list_id: int,
-    ) -> tuple["WidgetSpec", list[ExportIssue]]:
-        from itpeasy.dsl.models import WidgetSpec
-
-        issues: list[ExportIssue] = []
-        geometry, reason = extract_widget_geometry(props)
-        if geometry is None:
-            issues.append(
-                ExportIssue(
-                    code="GEOMETRY_MISSING",
-                    screen_list_id=screen_list_id,
-                    widget=label,
-                    message=f"widget {label!r} geometry unavailable ({reason}); defaults to 0",
-                )
-            )
-            geometry = WidgetGeometry(x=0.0, y=0.0, width=None, height=None)
-
-        text: str | None = None
-        tag_id = -1
-        extra: dict[str, Any] = {}
-        for prop in props:
-            if prop.key in ENVELOPE_PROPERTY_KEYS or prop.value is None:
-                # Envelope keys belong to the compiler preamble; NULL payloads
-                # (unset QStrings) would fail the DSL schema type check.
-                continue
-            if prop.key == "text" and isinstance(prop.value, str):
-                text = prop.value
-                continue
-            if prop.key == "tagId":
-                try:
-                    tag_id = int(prop.value)
-                except (TypeError, ValueError):
-                    extra[prop.key] = _json_value(
-                        prop.value, qtype=prop.qtype, is_null=prop.is_null
-                    )
-                continue
-            extra[prop.key] = _json_value(
-                prop.value, qtype=prop.qtype, is_null=prop.is_null
-            )
-
-        widget = WidgetSpec(
-            type=kind,
-            x=round(float(geometry.x)),
-            y=round(float(geometry.y)),
-            width=round(float(geometry.width)) if geometry.width is not None else None,
-            height=round(float(geometry.height)) if geometry.height is not None else None,
-            x2=round(float(geometry.x2)) if geometry.x2 is not None else None,
-            y2=round(float(geometry.y2)) if geometry.y2 is not None else None,
-            name=label,
-            text=text,
-            tag_id=tag_id,
-            extra=extra,
-        )
-        return widget, issues
 
     def _attach_events(
         self,

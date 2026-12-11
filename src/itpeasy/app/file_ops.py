@@ -17,6 +17,7 @@ from itpeasy.backend.facade import (
     rebuild_from_spec,
 )
 from itpeasy.backend.file import (
+    EngineeringExportResult,
     apply_i18n_to_hmiproj,
     audit_i18n_completeness,
     export_engineering_data,
@@ -113,21 +114,39 @@ def export_hmiproj_spec(
     src = Path(project_path)
     active_codec = codec if codec is not None else NativeSqliteCodec()
     exporter = HmiprojExporter(codec=active_codec)
-    if screen_id is not None:
-        result = exporter.export_screen(src, int(screen_id))
-    else:
-        result = exporter.export_project(src)
 
     eng_summary: dict[str, Any] | None = None
+    eng: EngineeringExportResult | None = None
     if (
         screen_id is None
         and include_engineering_data
-        and isinstance(result.spec, dict)
         and src.is_file()
         and hasattr(active_codec, "open_working_db")
     ):
         try:
             eng = export_engineering_data(src, codec=active_codec)
+        except Exception as exc:  # noqa: BLE001 - keep screen export resilient
+            eng_summary = {"error": str(exc)}
+
+    # Join widget ``tagId`` to the variable names embedded in this spec.  Only
+    # exported tags qualify: a widget bound to a row ``export_tags`` skipped
+    # must not reference a name that is absent from ``tags[]``.
+    tag_names_by_id: dict[int, str] | None = None
+    if eng is not None:
+        exported_names = {str(tag["name"]) for tag in eng.tags}
+        tag_names_by_id = {
+            tag_id: name
+            for tag_id, name in exporter.read_tag_names(src).items()
+            if name in exported_names
+        }
+
+    if screen_id is not None:
+        result = exporter.export_screen(src, int(screen_id))
+    else:
+        result = exporter.export_project(src, tag_names_by_id=tag_names_by_id)
+
+    if eng is not None:
+        if isinstance(result.spec, dict):
             if eng.connections:
                 result.spec["connections"] = list(eng.connections)
             if eng.tags:
@@ -136,13 +155,11 @@ def export_hmiproj_spec(
                 result.spec["alarm_classes"] = list(eng.alarm_classes)
             if eng.alarms:
                 result.spec["alarms"] = list(eng.alarms)
-            eng_summary = {
-                "stats": dict(eng.stats),
-                "unsupported_connections": list(eng.unsupported_connections),
-                "warnings": list(eng.warnings),
-            }
-        except Exception as exc:  # noqa: BLE001 - keep screen export resilient
-            eng_summary = {"error": str(exc)}
+        eng_summary = {
+            "stats": dict(eng.stats),
+            "unsupported_connections": list(eng.unsupported_connections),
+            "warnings": list(eng.warnings),
+        }
 
     written_spec: str | None = None
     written_provenance: str | None = None

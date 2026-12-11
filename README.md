@@ -24,13 +24,13 @@
 
 ```powershell
 # 方式 A：在线一键安装 / 升级最新版（pip）
-pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.7/itpeasy-0.7.7-py3-none-any.whl
+pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.8/itpeasy-0.7.8-py3-none-any.whl
 
 # 方式 B：用 uv 安装为全局命令行工具
-uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.7/itpeasy-0.7.7-py3-none-any.whl
+uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.8/itpeasy-0.7.8-py3-none-any.whl
 
 # 方式 C：内网/离线电脑（提前下载 .whl 后拷贝安装，无需联网）
-pip install --no-deps .\itpeasy-0.7.7-py3-none-any.whl
+pip install --no-deps .\itpeasy-0.7.8-py3-none-any.whl
 
 # 方式 D：从源码仓库安装（开发者；如需多页工程树 OCR 可加装 ".[ocr]"）
 pip install .

@@ -213,6 +213,41 @@ class _ReaderMixin:
                 names.add(name)
         return names
 
+    def _read_tag_names(self, path: Path) -> dict[int, str]:
+        """Return the project's positive ``Tags.Id -> Name`` map.
+
+        Widget rows only carry the native numeric ``tagId``; the semantic DSL
+        binds variables by name, so projection joins them through this map.
+        The lookup is a single read-only ``codec.query`` (the bridge never
+        opens the project for writing here).  A missing ``Tags`` table in a
+        synthetic/legacy database degrades to an empty map: every
+        ``WidgetSpec.tag`` then stays ``None`` instead of inventing a name.
+        """
+
+        if self.codec is None:
+            return {}
+        try:
+            rows = self.codec.query(path, 'SELECT Id, Name FROM "Tags" WHERE Id > 0')
+        except (HmiprojCodecError, sqlite3.Error):
+            return {}
+        names: dict[int, str] = {}
+        for row in rows:
+            if not row or len(row) < 2:
+                continue
+            try:
+                row_id = int(row[0])
+            except (TypeError, ValueError):
+                continue
+            name = row[1]
+            if not isinstance(name, str):
+                continue
+            # ``export_tags`` strips ``Tags.Name``; mirror that so ``tag``
+            # matches the exported ``tags[]`` entry exactly.
+            stripped = name.strip()
+            if stripped:
+                names[row_id] = stripped
+        return names
+
     def _read_function_rows(self, path: Path) -> list[dict[str, Any]]:
         rows = self.codec.query(
             path,

@@ -2,8 +2,8 @@
 
 ``itpeasy.backend.file.export`` used to be one 1849-line module.  It is now a
 package composed of :mod:`models`, :mod:`variants`, :mod:`mapping`,
-:mod:`geometry`, :mod:`reader`, :mod:`projector` and :mod:`exporter`.  These
-tests pin the two compatibility contracts:
+:mod:`geometry`, :mod:`widgets`, :mod:`reader`, :mod:`projector` and
+:mod:`exporter`.  These tests pin the two compatibility contracts:
 
 * the package root keeps the pre-split public namespace (and the
   ``_json_value``/``_variable_action`` private helpers) identical, so
@@ -35,6 +35,7 @@ SUBMODULES = (
     "projector",
     "reader",
     "variants",
+    "widgets",
 )
 
 #: ``dir(itpeasy.backend.file.export)`` public names at baseline ``f14bc56``
