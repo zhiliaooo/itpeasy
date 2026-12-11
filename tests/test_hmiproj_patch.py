@@ -19,6 +19,7 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 from itpeasy.backend.file.codec import (
     HmiprojCodecError,
@@ -32,6 +33,7 @@ from itpeasy.backend.file.patch import (
     apply_patch_on_connection,
     patch_string_prop,
 )
+import itpeasy.backend.file.patch as patch_module
 from itpeasy.qt.datastream import (
     QBrushValue,
     WidgetProperty,
@@ -411,6 +413,38 @@ class _PlainWorkingCodec:
                     if self.tamper is not None:
                         self.tamper(work)
                     os.replace(work, Path(out))
+
+
+class _RecordingWorkingCodec(_PlainWorkingCodec):
+    """Records ``open_working_db`` calls and whether a write session is active."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opens: list[tuple[Path, Path | None, bool]] = []
+        self.active_writes = 0
+
+    @contextmanager
+    def open_working_db(
+        self,
+        src: Path,
+        *,
+        out: Path | None = None,
+        force: bool = False,
+        write: bool = False,
+    ):
+        self.opens.append(
+            (Path(src), Path(out) if out is not None else None, bool(write))
+        )
+        if write:
+            self.active_writes += 1
+        try:
+            with super().open_working_db(
+                src, out=out, force=force, write=write
+            ) as con:
+                yield con
+        finally:
+            if write:
+                self.active_writes -= 1
 
 
 def _tamper_unrelated_table(work: Path) -> None:
@@ -1617,6 +1651,67 @@ class TestFileLevelAudit(_FixtureCase):
         # The export directory itself must not be recursively copied.
         self.assertFalse((out_dir / "export").exists())
 
+    def test_copy_project_dir_defaults_to_true(self) -> None:
+        (self.root / "projectInfo.xml").write_text("<context/>", encoding="utf-8")
+        for name in ("fonts", "images", "plugins", "history"):
+            (self.root / name).mkdir()
+        (self.root / "fonts" / "ui.ttf").write_bytes(b"ttf")
+        (self.root / "images" / "icon.png").write_bytes(b"png")
+        (self.root / "plugins" / "proto.dll").write_bytes(b"dll")
+        (self.root / "logo.png").write_bytes(b"logo")
+        (self.root / "logo.hex").write_bytes(b"hex")
+        (self.root / "obj").mkdir()
+        (self.root / "obj" / "build.bin").write_bytes(b"build")
+        (self.root / "Backups").mkdir()
+        (self.root / "Backups" / "old.hmiproj").write_bytes(b"old")
+        out_dir = self.root / "default-export"
+        out_dir.mkdir()
+        out = out_dir / "patched.hmiproj"
+
+        apply_hmiproj_patch(
+            self.src,
+            out,
+            [{"op": "move_control", "screen": "画面_1", "control": "按钮_1", "x": 2, "y": 3}],
+            codec=_PlainWorkingCodec(),
+        )
+
+        self.assertTrue(out.is_file())
+        self.assertEqual(
+            (out_dir / "projectInfo.xml").read_text(encoding="utf-8"), "<context/>"
+        )
+        self.assertEqual((out_dir / "fonts" / "ui.ttf").read_bytes(), b"ttf")
+        self.assertEqual((out_dir / "images" / "icon.png").read_bytes(), b"png")
+        self.assertEqual((out_dir / "plugins" / "proto.dll").read_bytes(), b"dll")
+        self.assertTrue((out_dir / "history").is_dir())
+        self.assertEqual((out_dir / "logo.png").read_bytes(), b"logo")
+        self.assertEqual((out_dir / "logo.hex").read_bytes(), b"hex")
+        # Build output and backups stay behind.
+        self.assertFalse((out_dir / "obj").exists())
+        self.assertFalse((out_dir / "Backups").exists())
+        self.assertFalse((out_dir / "default-export").exists())
+
+    def test_copy_project_dir_false_publishes_only_the_hmiproj(self) -> None:
+        (self.root / "projectInfo.xml").write_text("<context/>", encoding="utf-8")
+        (self.root / "images").mkdir()
+        (self.root / "images" / "icon.png").write_bytes(b"png")
+        (self.root / "logo.png").write_bytes(b"logo")
+        out_dir = self.root / "hmiproj-only"
+        out_dir.mkdir()
+        out = out_dir / "patched.hmiproj"
+
+        apply_hmiproj_patch(
+            self.src,
+            out,
+            [{"op": "move_control", "screen": "画面_1", "control": "按钮_1", "x": 2, "y": 3}],
+            codec=_PlainWorkingCodec(),
+            copy_project_dir=False,
+        )
+
+        self.assertTrue(out.is_file())
+        self.assertFalse((out_dir / "projectInfo.xml").exists())
+        self.assertFalse((out_dir / "images").exists())
+        self.assertFalse((out_dir / "logo.png").exists())
+
     def test_output_inside_source_project_dir_does_not_recurse(self) -> None:
         (self.root / "projectInfo.xml").write_text("<context/>", encoding="utf-8")
         (self.root / "images").mkdir()
@@ -1730,6 +1825,64 @@ class TestInputValidation(_FixtureCase):
                 apply_patch_on_connection(memory, {"op": "explode"})
         finally:
             memory.close()
+
+
+class TestPatchSingleWorkingCopy(_FixtureCase):
+    def test_before_snapshot_is_taken_in_the_only_write_session(self) -> None:
+        codec = _RecordingWorkingCodec()
+        out = self.root / "patched.hmiproj"
+        seen_writes: list[int] = []
+        basis_at_ops: list[int] = []
+        real_snapshot = patch_module._snapshot
+        real_execute = patch_module._execute_ops
+
+        def _spy_snapshot(con: sqlite3.Connection):
+            seen_writes.append(codec.active_writes)
+            return real_snapshot(con)
+
+        def _spy_execute(con: sqlite3.Connection, normalized):
+            basis_at_ops.append(len(seen_writes))
+            return real_execute(con, normalized)
+
+        with (
+            mock.patch.object(patch_module, "_snapshot", side_effect=_spy_snapshot),
+            mock.patch.object(patch_module, "_execute_ops", side_effect=_spy_execute),
+        ):
+            result = apply_hmiproj_patch(
+                self.src,
+                out,
+                [
+                    {
+                        "op": "set_control_text",
+                        "screen": "画面_1",
+                        "control": "数值IO域_1",
+                        "text": "单次解密",
+                        "lang": "zh_CN",
+                    }
+                ],
+                codec=codec,
+            )
+
+        self.assertTrue(result.audit.passed)
+        self.assertTrue(out.is_file())
+        # One write session on the source plus one read-back of the staged
+        # output; the old flow opened the source three times.
+        self.assertEqual(len(codec.opens), 2)
+        first_src, first_out, first_write = codec.opens[0]
+        self.assertEqual(first_src, self.src)
+        self.assertTrue(first_write)
+        self.assertIsNotNone(first_out)
+        self.assertEqual(first_out.parent, self.root)
+        self.assertTrue(first_out.name.endswith(".staged.hmiproj"))
+        second_src, second_out, second_write = codec.opens[1]
+        self.assertFalse(second_write)
+        self.assertIsNone(second_out)
+        self.assertEqual(second_src, first_out)
+        # Both pre-publish snapshots run on the same open write session: source
+        # state before the ops, then the in-transaction expected state.  The
+        # read-back snapshot runs after encryption (no write session).
+        self.assertEqual(basis_at_ops, [1])
+        self.assertEqual(seen_writes, [1, 1, 0])
 
 
 # ---------------------------------------------------------------------------

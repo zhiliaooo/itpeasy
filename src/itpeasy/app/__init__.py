@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from .device_models import list_device_models
+from .device_templates import (
+    list_device_templates,
+    register_device_template,
+    remove_device_template,
+    resolve_device_template,
+)
 from .doctor import run_doctor
 from .file_ops import (
     configure_hmiproj_subsystems,
@@ -44,6 +51,11 @@ __all__ = [
     "read_mcp_resource",
     "rebuild_hmiproj_spec",
     "resolve_validate_backend",
+    "list_device_models",
+    "list_device_templates",
+    "register_device_template",
+    "remove_device_template",
+    "resolve_device_template",
     "run_doctor",
     "validate_project_plan",
     "validate_screen_plan",

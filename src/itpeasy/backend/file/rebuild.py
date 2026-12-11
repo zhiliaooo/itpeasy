@@ -246,8 +246,8 @@ from .rebuild_parts.navigation import (
     remap_builtin_target,
     remap_native_args,
 )
+from .rebuild_parts.device import apply_project_metadata
 from .rebuild_parts.properties import (
-    _apply_project_canvas,
     _apply_screen_level_properties,
     _read_screen_props,
     _read_widget_props,
@@ -452,6 +452,7 @@ def rebuild_from_spec(
     allow_partial: bool = False,
     transaction_mode: str = "single",
     align_z_value: bool = False,
+    output_name: str | None = None,
 ) -> RebuildResult:
     """Rebuild a project copy from an exported spec (+ provenance side-car).
 
@@ -551,7 +552,7 @@ def rebuild_from_spec(
         cleared_ids, preserved_rows = _guard_partial_clear(
             base_rows, spec_screen_ids, allow_partial
         )
-    out_project = _prepare_out_dir(base, Path(out_dir), force=force)
+    out_project = _prepare_out_dir(base, Path(out_dir), force=force, output_name=output_name)
     project = HmiprojProject(codec=codec, path=out_project, qt_major=qt_major)
 
     warnings: list[str] = list(unsafe_warnings)
@@ -680,14 +681,16 @@ def rebuild_from_spec(
     )
     if source_project is None:
         # Source mode keeps the base metadata row byte-for-byte; only the
-        # compiled path can drift from the spec's project canvas.
-        screen_property_report[PROJECT_SCREEN_SIZE_KEY] = _apply_project_canvas(
-            writer,
-            spec,
-            codec=codec,
-            out_project=out_project,
-            qt_major=qt_major,
-            warnings=warnings,
+        # compiled path can drift from the spec's project canvas/model.
+        screen_property_report.update(
+            apply_project_metadata(
+                writer,
+                spec,
+                codec=codec,
+                out_project=out_project,
+                qt_major=qt_major,
+                warnings=warnings,
+            )
         )
 
     # -- 3a. compiler navigation targets (--no-source only) ------------------

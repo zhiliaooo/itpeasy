@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 import zlib
 
@@ -32,6 +33,8 @@ from itpeasy.runtime.simulator import (
     save_rgb_png,
 )
 
+from tests._runtime_artifacts import build_qres
+
 
 def _write_nonempty(path: Path, payload: bytes = b"x") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,7 +47,7 @@ def _prepare_compiled_project(root: Path) -> Path:
     _write_nonempty(root / "obj" / "runtime.db", b"obj-db")
     _write_nonempty(root / "runtime.ini", b"ini")
     _write_nonempty(root / "runtime.db", b"runtime-db")
-    _write_nonempty(root / "runtime.bin", b"runtime-bin")
+    _write_nonempty(root / "runtime.bin", build_qres(("screen.sr",)))
     _write_nonempty(root / "demo.hmiproj", b"SQLite format 3\x00")
     return root
 
@@ -545,6 +548,131 @@ class TestRunSimulatorVerification(unittest.TestCase):
             self.assertTrue(process.terminated)
 
 
+class _FakeClock:
+    """Deterministic monotonic clock advanced by ``sleep``."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += max(0.01, float(seconds))
+
+
+class TestVerifyResourcePreflight(unittest.TestCase):
+    """``auto_compile`` must reject bare patch output without launching ITP."""
+
+    def test_auto_compile_rejects_bare_output_without_starting_itp(self) -> None:
+        from itpeasy.app.file_ops import verify_hmiproj_simulator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bare"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"SQLite format 3\x00")
+
+            with mock.patch(
+                "itpeasy.app.file_ops.compile_project_hidden"
+            ) as compiler:
+                result = verify_hmiproj_simulator(
+                    root,
+                    run_simulator=False,
+                    auto_compile=True,
+                    force_compile=True,
+                )
+
+            compiler.assert_not_called()
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "blocked")
+            self.assertEqual(result["error_code"], "PROJECT_RESOURCES_MISSING")
+            self.assertIn("copy_project_dir=true", result["error"])
+            self.assertEqual(
+                set(result["missing_resources"]), {"fonts", "images", "plugins", "logo.*"}
+            )
+
+    def test_partial_resource_layout_with_project_payload_reaches_compile(self) -> None:
+        """Official examples may omit fonts/plugins; a real payload must compile."""
+
+        from itpeasy.app.file_ops import verify_hmiproj_simulator
+        from itpeasy.runtime.simulator import CompileVerifyResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "example"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"SQLite format 3\x00")
+            (root / "projectInfo.xml").write_text("<context/>", encoding="utf-8")
+            (root / "default_logo.png").write_bytes(b"png")
+            (root / "images").mkdir()
+            (root / "images" / "icon.png").write_bytes(b"png")
+
+            calls: list[Path] = []
+
+            def _fake_compile(project_dir, **_kwargs):
+                calls.append(Path(project_dir))
+                _prepare_compiled_project(Path(project_dir))
+                return CompileVerifyResult(
+                    status="compiled",
+                    project_path=str(Path(project_dir) / "demo.hmiproj"),
+                    project_dir=str(project_dir),
+                    artifacts={},
+                )
+
+            with mock.patch(
+                "itpeasy.app.file_ops.compile_project_hidden",
+                side_effect=_fake_compile,
+            ):
+                result = verify_hmiproj_simulator(
+                    root,
+                    run_simulator=False,
+                    auto_compile=True,
+                    force_compile=True,
+                )
+
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(result["ok"], msg=result)
+            self.assertNotIn("error_code", result)
+
+    def test_resource_complete_dir_reaches_hidden_compile(self) -> None:
+        from itpeasy.app.file_ops import verify_hmiproj_simulator
+        from itpeasy.runtime.simulator import CompileVerifyResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "full"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"SQLite format 3\x00")
+            for name in ("fonts", "images", "plugins"):
+                (root / name).mkdir()
+            (root / "logo.png").write_bytes(b"png")
+
+            calls: list[Path] = []
+
+            def _fake_compile(project_dir, **_kwargs):
+                calls.append(Path(project_dir))
+                _prepare_compiled_project(Path(project_dir))
+                return CompileVerifyResult(
+                    status="compiled",
+                    project_path=str(Path(project_dir) / "demo.hmiproj"),
+                    project_dir=str(project_dir),
+                    artifacts={},
+                )
+
+            with mock.patch(
+                "itpeasy.app.file_ops.compile_project_hidden",
+                side_effect=_fake_compile,
+            ):
+                result = verify_hmiproj_simulator(
+                    root,
+                    run_simulator=False,
+                    auto_compile=True,
+                    force_compile=True,
+                )
+
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(result["ok"], msg=result)
+            self.assertEqual(result["status"], "ready")
+
+
 class TestCompileProjectHidden(unittest.TestCase):
     def test_blocked_when_no_hmiproj_or_inside_vendor_dir(self) -> None:
         from itpeasy.runtime.simulator import compile_project_hidden
@@ -566,6 +694,137 @@ class TestCompileProjectHidden(unittest.TestCase):
             res2 = compile_project_hidden(nested, editor_exe=fake_exe)
             self.assertEqual(res2.status, "blocked")
             self.assertIn("protected vendor directory", res2.error or "")
+
+    def test_refuses_when_same_project_file_is_open(self) -> None:
+        from itpeasy.runtime.simulator import compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            project = root / "demo.hmiproj"
+            project.write_bytes(b"stub")
+            vendor = Path(tmp) / "vendor"
+            vendor.mkdir()
+            fake_exe = vendor / "InoTouchPad.exe"
+            fake_exe.write_bytes(b"MZ")
+            launched: list[object] = []
+
+            class _DetectedWindow:
+                pid = 4321
+                title = f"{project}-IT7150E(1024x768)"
+                hwnd = 1001
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=False,
+                project_window_finder=lambda _project: [_DetectedWindow()],
+                process_launcher=lambda *_args: launched.append(True),
+                desktop_factory=_FakeDesktop,
+                sleep_fn=lambda _s: None,
+            )
+
+            self.assertEqual(res.status, "blocked")
+            self.assertEqual(launched, [])
+            self.assertIn("同一工程文件", res.error or "")
+            self.assertIn("itp_close_itp", res.error or "")
+            self.assertIn("4321", res.error or "")
+            self.assertEqual(res.itp_open["detected"][0]["pid"], 4321)
+
+    def test_different_project_file_does_not_block_compile(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"stub")
+            vendor = Path(tmp) / "vendor"
+            vendor.mkdir()
+            fake_exe = vendor / "InoTouchPad.exe"
+            fake_exe.write_bytes(b"MZ")
+
+            # The matcher only returns windows that own the exact target file.
+            # A different project's window must not appear here, so compile is
+            # allowed to launch even though another ITP instance is running.
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    _prepare_compiled_project(root)
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=5.0,
+                compile_timeout_s=5.0,
+                stable_seconds=0.0,
+                stale_script_check_seconds=0.0,
+                partial_output_stale_seconds=0.0,
+                poll_interval_s=0.25,
+                project_window_finder=lambda _project: [],
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda _e, _a, _d: _FakeProcess(pid=4242),
+                window_enumerator=lambda _desk, _pid: [
+                    (
+                        1001,
+                        "C:/proj/demo.hmiproj-IT7070E(800x480)",
+                        True,
+                        (0, 0, 1200, 800),
+                    )
+                ],
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                sleep_fn=lambda _s: None,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertIsNone(res.itp_open)
+
+    def test_no_itp_window_allows_compile(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"stub")
+            vendor = Path(tmp) / "vendor"
+            vendor.mkdir()
+            fake_exe = vendor / "InoTouchPad.exe"
+            fake_exe.write_bytes(b"MZ")
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    _prepare_compiled_project(root)
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=5.0,
+                compile_timeout_s=5.0,
+                stable_seconds=0.0,
+                stale_script_check_seconds=0.0,
+                partial_output_stale_seconds=0.0,
+                poll_interval_s=0.25,
+                project_window_finder=lambda _project: [],
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda _e, _a, _d: _FakeProcess(pid=4242),
+                window_enumerator=lambda _desk, _pid: [
+                    (
+                        1001,
+                        "C:/proj/demo.hmiproj-IT7070E(800x480)",
+                        True,
+                        (0, 0, 1200, 800),
+                    )
+                ],
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                sleep_fn=lambda _s: None,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertIsNone(res.itp_open)
 
     def test_modal_upgrade_dialog_auto_dismiss_and_f5_compile_succeeds(self) -> None:
         from itpeasy.runtime.simulator import VK_F5, VK_RETURN, compile_project_hidden
@@ -618,6 +877,7 @@ class TestCompileProjectHidden(unittest.TestCase):
                 key_sender=_send_key,
                 click_sender=_send_click,
                 sleep_fn=lambda _s: None,
+                project_window_finder=lambda _project: [],
             )
             self.assertEqual(res.status, "compiled", msg=res.error)
             self.assertEqual(res.dismissed_dialogs, 1)
@@ -625,6 +885,124 @@ class TestCompileProjectHidden(unittest.TestCase):
             self.assertIn((1001, VK_F5), sent_keys)
             self.assertEqual(len(sent_clicks), 1)
             self.assertTrue(desktop.exited)
+            self.assertTrue(process.terminated)
+
+    def test_partial_output_fast_fails_before_timeout(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bare"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"stub")
+            vendor = Path(tmp) / "vendor"
+            vendor.mkdir()
+            fake_exe = vendor / "InoTouchPad.exe"
+            fake_exe.write_bytes(b"MZ")
+
+            clock = _FakeClock()
+            desktop = _FakeDesktop()
+            process = _FakeProcess(pid=4242)
+
+            def _enum(_desk: object, _pid: int):
+                return [
+                    (1001, "C:/proj/demo.hmiproj-IT7070E(800x480)", True, (0, 0, 1200, 800))
+                ]
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    # Vendor writes objects but never the runtime bundle.
+                    _write_nonempty(root / "obj" / "screen.sr", b"sr")
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=5.0,
+                compile_timeout_s=90.0,
+                stable_seconds=0.0,
+                stale_script_check_seconds=0.0,
+                partial_output_stale_seconds=20.0,
+                poll_interval_s=1.0,
+                desktop_factory=lambda: desktop,
+                process_launcher=lambda _e, _a, _d: process,
+                window_enumerator=_enum,
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _project: [],
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "failed", msg=res.error)
+            self.assertIn("partial-output", res.error or "")
+            self.assertIn("quiet", res.error or "")
+            self.assertLess(res.elapsed_s, 30.0)
+            self.assertTrue(process.terminated)
+
+    def test_slow_but_progressing_compile_is_not_fast_failed(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "slow"
+            root.mkdir()
+            (root / "demo.hmiproj").write_bytes(b"stub")
+            vendor = Path(tmp) / "vendor"
+            vendor.mkdir()
+            fake_exe = vendor / "InoTouchPad.exe"
+            fake_exe.write_bytes(b"MZ")
+
+            clock = _FakeClock()
+            desktop = _FakeDesktop()
+            process = _FakeProcess(pid=4242)
+            state = {"f5": False, "ticks": 0, "complete": False}
+
+            def _enum(_desk: object, _pid: int):
+                return [
+                    (1001, "C:/proj/demo.hmiproj-IT7070E(800x480)", True, (0, 0, 1200, 800))
+                ]
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    state["f5"] = True
+                return True
+
+            def _sleep(seconds: float) -> None:
+                clock.sleep(seconds)
+                if not state["f5"] or state["complete"]:
+                    return
+                state["ticks"] += 1
+                tick = int(state["ticks"])
+                if tick <= 60:
+                    # A slow machine keeps writing objects for 60s; a quiet-gap
+                    # abort must not treat steady progress as a dead compile.
+                    _write_nonempty(root / "obj" / f"part_{tick:03d}.sr", b"x" * tick)
+                else:
+                    _prepare_compiled_project(root)
+                    state["complete"] = True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=5.0,
+                compile_timeout_s=90.0,
+                stable_seconds=0.0,
+                stale_script_check_seconds=0.0,
+                partial_output_stale_seconds=20.0,
+                poll_interval_s=1.0,
+                desktop_factory=lambda: desktop,
+                process_launcher=lambda _e, _a, _d: process,
+                window_enumerator=_enum,
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _project: [],
+                sleep_fn=_sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertGreater(res.elapsed_s, 40.0)
             self.assertTrue(process.terminated)
 
     def test_post_click_activates_hidden_window_before_mouse_messages(self) -> None:
@@ -672,6 +1050,407 @@ class TestCompileProjectHidden(unittest.TestCase):
             # finder returns 0 so _wait_for_window waits for 'HMIRuntime'.
             with mock.patch("itpeasy.runtime.simulator.enum_desktop_windows", return_value=[fake_windows[0]]):
                 self.assertEqual(_default_window_finder(_Desk(), 777), 0)
+
+
+class TestExactProjectWindowMatcher(unittest.TestCase):
+    """同工程判定必须按文件路径，不能按文件名兜底。"""
+
+    def _window(self, title: str, pid: int = 1):
+        from itpeasy.runtime.window import WindowInfo
+
+        return WindowInfo(
+            hwnd=1001,
+            pid=pid,
+            title=title,
+            class_name="Qt5QWindowIcon",
+            rect=(0, 0, 1200, 800),
+            is_minimized=False,
+            can_control=True,
+        )
+
+    def test_same_file_matches(self) -> None:
+        from itpeasy.runtime.window import find_exact_project_windows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "copy" / "HMI.hmiproj"
+            target.parent.mkdir()
+            target.write_bytes(b"x")
+            window = self._window(f"{target}-IT7150E(1024x768)", pid=11)
+            with (
+                mock.patch(
+                    "itpeasy.runtime.window.find_itp_windows",
+                    return_value=[window],
+                ),
+                mock.patch(
+                    "itpeasy.runtime.window.detect_running_itp_processes",
+                    return_value=[SimpleNamespace(pid=11)],
+                ),
+            ):
+                matches = find_exact_project_windows(target)
+
+        self.assertEqual([win.pid for win in matches], [11])
+
+    def test_same_name_in_another_directory_does_not_match(self) -> None:
+        from itpeasy.runtime.window import (
+            find_exact_project_windows,
+            find_project_windows,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "copy" / "HMI.hmiproj"
+            target.parent.mkdir()
+            target.write_bytes(b"x")
+            other = Path(tmp) / "other-site" / "HMI.hmiproj"
+            other.parent.mkdir()
+            other.write_bytes(b"y")
+            window = self._window(f"{other}-IT7150E(1024x768)", pid=48264)
+            with (
+                mock.patch(
+                    "itpeasy.runtime.window.find_itp_windows",
+                    return_value=[window],
+                ),
+                mock.patch(
+                    "itpeasy.runtime.window.detect_running_itp_processes",
+                    return_value=[SimpleNamespace(pid=48264)],
+                ),
+            ):
+                exact = find_exact_project_windows(target)
+                # 旧的名字兜底会把同名不同目录误判为同工程；保留对照说明。
+                fuzzy = find_project_windows(target)
+
+        self.assertEqual(exact, [])
+        self.assertEqual([win.pid for win in fuzzy], [48264])
+
+    def test_backslash_and_case_variants_match(self) -> None:
+        from itpeasy.runtime.window import find_exact_project_windows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "copy" / "HMI.hmiproj"
+            target.parent.mkdir()
+            target.write_bytes(b"x")
+            title = str(target).replace("/", "\\").upper() + "-IT7150E(1024x768)"
+            window = self._window(title, pid=12)
+            with (
+                mock.patch(
+                    "itpeasy.runtime.window.find_itp_windows",
+                    return_value=[window],
+                ),
+                mock.patch(
+                    "itpeasy.runtime.window.detect_running_itp_processes",
+                    return_value=[SimpleNamespace(pid=12)],
+                ),
+            ):
+                matches = find_exact_project_windows(target)
+
+        self.assertEqual([win.pid for win in matches], [12])
+
+    def test_title_only_non_itp_window_does_not_match(self) -> None:
+        from itpeasy.runtime.window import find_exact_project_windows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "copy" / "HMI.hmiproj"
+            target.parent.mkdir()
+            target.write_bytes(b"x")
+            # 编辑器/终端窗口标题也可能包含同样的工程路径；它不是 ITP 进程，
+            # 不能因此阻断隐藏编译。
+            window = self._window(f"{target}-IT7150E(1024x768)", pid=5212)
+            with (
+                mock.patch(
+                    "itpeasy.runtime.window.find_itp_windows",
+                    return_value=[window],
+                ),
+                mock.patch(
+                    "itpeasy.runtime.window.detect_running_itp_processes",
+                    return_value=[SimpleNamespace(pid=48264)],
+                ),
+            ):
+                matches = find_exact_project_windows(target)
+
+        self.assertEqual(matches, [])
+
+    def test_no_itp_windows_matches_nothing(self) -> None:
+        from itpeasy.runtime.window import find_exact_project_windows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "copy" / "HMI.hmiproj"
+            target.parent.mkdir()
+            target.write_bytes(b"x")
+            with (
+                mock.patch(
+                    "itpeasy.runtime.window.find_itp_windows",
+                    return_value=[],
+                ),
+                mock.patch(
+                    "itpeasy.runtime.window.detect_running_itp_processes",
+                    return_value=[],
+                ),
+            ):
+                self.assertEqual(find_exact_project_windows(target), [])
+
+
+class TestCompileWaitTuning(unittest.TestCase):
+    """固定等待缩短后的回归：既要更快，也不能抢跑/误判/截空图。"""
+
+    def _workspace(self, tmp: str) -> tuple[Path, Path]:
+        root = Path(tmp) / "proj"
+        root.mkdir()
+        (root / "demo.hmiproj").write_bytes(b"stub")
+        vendor = Path(tmp) / "vendor"
+        vendor.mkdir()
+        fake_exe = vendor / "InoTouchPad.exe"
+        fake_exe.write_bytes(b"MZ")
+        return root, fake_exe
+
+    def _ready_enum(self):
+        return lambda _desk, _pid: [
+            (
+                1001,
+                "C:/proj/demo.hmiproj-IT7070E(800x480)",
+                True,
+                (0, 0, 1200, 800),
+            )
+        ]
+
+    def test_f5_is_sent_within_half_second_of_window_ready(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, fake_exe = self._workspace(tmp)
+            clock = _FakeClock()
+            sleeps: list[float] = []
+            keys: list[tuple[int, int]] = []
+
+            def _sleep(seconds: float) -> None:
+                sleeps.append(float(seconds))
+                clock.sleep(seconds)
+
+            def _send_key(hwnd: int, vk: int) -> bool:
+                keys.append((hwnd, vk))
+                if vk == VK_F5:
+                    _prepare_compiled_project(root)
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=5.0,
+                compile_timeout_s=5.0,
+                stable_seconds=0.0,
+                stale_script_check_seconds=0.0,
+                partial_output_stale_seconds=0.0,
+                poll_interval_s=0.25,
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda _e, _a, _d: _FakeProcess(pid=4242),
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _project: [],
+                sleep_fn=_sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertIn((1001, VK_F5), keys)
+            # 窗口就绪后的第一个等待就是 F5 前的固定门限；缩短后不得超过 0.5s。
+            self.assertTrue(sleeps)
+            self.assertLessEqual(sleeps[0], 0.5 + 1e-9)
+
+    def test_artifacts_still_writing_are_not_declared_stable(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, fake_exe = self._workspace(tmp)
+            clock = _FakeClock()
+            state = {
+                "f5_at": None,
+                "last_change": None,
+                "writes": 0,
+                "writing": False,
+            }
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    _prepare_compiled_project(root)
+                    state["f5_at"] = clock.now
+                    state["last_change"] = clock.now
+                    state["writing"] = True
+                return True
+
+            def _sleep(seconds: float) -> None:
+                clock.sleep(seconds)
+                # 产物先判为 complete，但仍持续写入 1.1s；稳定窗口必须被每次
+                # 变更重置，不能提前宣布编译成功。
+                if state["writing"]:
+                    if clock.now < state["f5_at"] + 1.1:
+                        state["writes"] += 1
+                        _write_nonempty(
+                            root / "obj" / "screen.sr",
+                            b"x" * (state["writes"] + 1),
+                        )
+                        state["last_change"] = clock.now
+                    else:
+                        state["writing"] = False
+
+            # 不显式传 stable_seconds：使用新的默认值 0.8s。
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=5.0,
+                compile_timeout_s=30.0,
+                stale_script_check_seconds=0.0,
+                partial_output_stale_seconds=0.0,
+                poll_interval_s=0.25,
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda _e, _a, _d: _FakeProcess(pid=4242),
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _project: [],
+                sleep_fn=_sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertGreater(state["writes"], 0)
+            quiet = res.elapsed_s - state["last_change"]
+            self.assertGreaterEqual(quiet, 0.8 - 1e-6)
+            # 旧默认 1.6s 会在这里多等近 1s；新默认应在 0.8s + 一个轮询粒度内返回。
+            self.assertLessEqual(quiet, 0.8 + 0.25 + 0.2)
+
+    def test_verify_applies_shortened_default_settle(self) -> None:
+        from itpeasy.app.file_ops import verify_hmiproj_simulator
+        from itpeasy.runtime.simulator import SimulatorVerifyResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _prepare_compiled_project(Path(tmp) / "project")
+            captured: dict[str, object] = {}
+
+            def _fake_run(project_dir: Path, **kwargs: object) -> SimulatorVerifyResult:
+                captured.update(kwargs)
+                return SimulatorVerifyResult(
+                    status="passed",
+                    project_dir=str(project_dir),
+                    artifacts={},
+                    initial_screenshot=None,
+                    steps=(),
+                    reacted_count=0,
+                )
+
+            with mock.patch(
+                "itpeasy.app.file_ops.run_simulator_verification",
+                side_effect=_fake_run,
+            ):
+                payload = verify_hmiproj_simulator(root, run_simulator=True)
+
+            self.assertTrue(payload["ok"], msg=payload)
+            self.assertLessEqual(float(captured["settle_seconds"]), 2.0)
+
+    def test_default_settle_values_are_shortened(self) -> None:
+        import inspect
+
+        from itpeasy.app.file_ops import verify_hmiproj_simulator
+        from itpeasy.mcp_server.server import TOOL_DEFINITIONS
+        from itpeasy.runtime.simulator import run_simulator_verification
+
+        for func in (run_simulator_verification, verify_hmiproj_simulator):
+            default = inspect.signature(func).parameters["settle_seconds"].default
+            self.assertLessEqual(float(default), 2.0, msg=f"{func.__name__} settle default")
+
+        # MCP schema / dispatch defaults must stay in sync with the app layer.
+        tool = next(
+            item
+            for item in TOOL_DEFINITIONS
+            if item["name"] == "itp_hmiproj_verify"
+        )
+        self.assertLessEqual(
+            float(tool["inputSchema"]["properties"]["settle_seconds"]["default"]),
+            2.0,
+        )
+
+    def test_short_settle_still_captures_nonempty_screenshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _prepare_compiled_project(Path(tmp) / "project")
+            vendor = Path(tmp) / "vendor"
+            vendor.mkdir()
+            exe = vendor / "HMISimulator.exe"
+            exe.write_bytes(b"MZ")
+            clock = _FakeClock()
+            sleeps: list[float] = []
+            frames = iter([_frame(8, 4, 7)])
+
+            def _sleep(seconds: float) -> None:
+                sleeps.append(float(seconds))
+                clock.sleep(seconds)
+
+            result = run_simulator_verification(
+                root,
+                output_dir=Path(tmp) / "shots",
+                simulator_exe=exe,
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda *_args: _FakeProcess(),
+                window_finder=lambda _desk, _pid: 0xBEEF,
+                window_capturer=lambda _hwnd: next(frames),
+                settle_seconds=1.5,
+                explicit_offset=(0, 0),
+                window_timeout_s=1.0,
+                sleep_fn=_sleep,
+            )
+
+            self.assertEqual(result.status, "passed", msg=result.error)
+            self.assertEqual(sleeps[0], 1.5)
+            self.assertIsNotNone(result.initial_screenshot)
+            width, height, pixels = _decode_png_rgb(
+                Path(result.initial_screenshot or "").read_bytes()
+            )
+            self.assertEqual((width, height), (8, 4))
+            self.assertTrue(any(pixels), "short settle must not produce an empty screenshot")
+
+
+class TestVerifyItpSingleInstance(unittest.TestCase):
+    def test_blocked_compile_propagates_itp_open_recommendation(self) -> None:
+        from itpeasy.app.file_ops import verify_hmiproj_simulator
+        from itpeasy.runtime.simulator import CompileVerifyResult
+
+        with tempfile.TemporaryDirectory(prefix="itpeasy_verify_guard_") as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            # 非裸目录：含工程载荷，资源预检不拦截，走到 compile 分支验证 itp_open 传播
+            (root / "images").mkdir()
+            project = root / "demo.hmiproj"
+            project.write_bytes(b"stub")
+            blocked = CompileVerifyResult(
+                status="blocked",
+                project_path=str(project),
+                project_dir=str(root),
+                artifacts={},
+                error="检测到已在运行的 InoTouchPad 进程；请先调用 itp_close_itp",
+                itp_open={
+                    "detected": [{"pid": 4321, "name": "InoTouchPad.exe"}],
+                    "recommendation": {
+                        "action": "save_and_close_itp",
+                        "tool": "itp_close_itp",
+                    },
+                },
+            )
+            with mock.patch(
+                "itpeasy.app.file_ops.compile_project_hidden",
+                return_value=blocked,
+            ):
+                result = verify_hmiproj_simulator(
+                    root,
+                    auto_compile=True,
+                    force_compile=True,
+                    run_simulator=False,
+                )
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "blocked")
+            self.assertIn("itp_close_itp", result["error"])
+            self.assertEqual(
+                result["itp_open"]["recommendation"]["tool"], "itp_close_itp"
+            )
 
 
 if __name__ == "__main__":  # pragma: no cover

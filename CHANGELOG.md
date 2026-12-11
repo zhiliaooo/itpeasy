@@ -2,6 +2,56 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.7] - 2026-12-11
+
+### 性能优化第三批：编译/模拟器固定等待调优与「同一工程文件」单实例门禁
+- **隐藏编译固定等待缩短**（`src/itpeasy/runtime/simulator.py`）：F5 前等待 `sleep(min(1.5, poll_interval_s*3.0))` → `sleep(min(0.5, poll_interval_s*3.0))`（默认轮询 0.25s 时实际 0.5s）；`stable_seconds` 1.6 → 0.8；`poll_interval_s` 0.5 → 0.25。`stale_script_check_seconds=12.0`、`partial_output_stale_seconds=20.0` 与 `compile_timeout_s=90.0` 均**保持不变**，慢机持续写 `.sr` 仍会重置静止计时，不会被误杀。
+- **模拟器固定等待缩短**（`run_simulator_verification`）：`settle_seconds` 3.5 → 2.0、`window_poll_interval_s` 0.4 → 0.2；`app/file_ops.verify_hmiproj_simulator` 的 `settle_seconds` 默认值与 MCP `itp_hmiproj_verify` schema/dispatch 默认值同步为 2.0，避免 MCP 入口继续显式传 3.5。`include_spec` 内联与 export 默认行为未改。
+- **ITP 门禁从「全局进程」收窄为「同一工程文件」**：`compile_project_hidden` 不再因为机器上存在任意 `InoTouchPad.exe` 就阻断，改用新增的 `runtime.window.find_exact_project_windows()`：按规范化绝对路径与 `Path.samefile` 匹配窗口标题，只有**目标 `.hmiproj` 本身已在 ITP 中打开**时才 `blocked` 并返回 `itp_open` + `itp_close_itp` 建议；不同工程文件（含临时副本）一律放行。旧的按文件名兜底匹配不再用于此门禁，同名不同目录不会误判。
+- **回归测试先行**：新增 12 项（`tests/test_simulator.py`）：5 项注入 `sleep_fn`/单调时钟验证 F5 门限 ≤0.5s 且 F5 送达、产物持续写 1.1s 时稳定窗口被每次变更重置、`verify` 默认 settle ≤2.0、缩短 settle 后截图非空；3 项验证同工程 blocked / 不同工程放行 / 无 ITP 放行；5 项验证精确窗口匹配（同路径命中、同名不同目录不命中、反斜杠/大小写变体命中、标题相同但非 ITP 进程不命中、无窗口不命中）。全量 `unittest discover` **1435 项通过（1 项平台跳过，0 失败，96.27s）**。真实窗口验证：PID 48264/16968 分别命中各自打开的工程，临时副本（同名不同目录）返回空匹配。
+- **真实模拟器前后实测（HMISimulator，非 ITP 编译）**：现场工程整目录只读副本（含完整 `runtime-bundle`）上，新参数 `settle=2.0 / window_poll=0.2` 两轮 **3.276s / 2.981s**，旧参数 `settle=3.5 / window_poll=0.4` 两轮 **4.500s / 4.509s**（约省 1.37s，30%）。四张 `initial.png` 均为 1224×981、106,009 B、非零像素比例 0.8367，像素哈希完全一致（`ffbe95aeee2c63b3…`），目视确认为现场 HMI 启动画面（大华华创“高速数字分切机”）；证据目录 `%TEMP%\itpeasy_perf3\sim_new1\sim_new2\sim_old1\sim_old2`。这是 `HMISimulator` 首屏截图证据，不等价于全画面/交互视觉验收。
+- **真实隐藏编译实测（部分）**：现场工程整目录副本在目标文件与 PID 48264 打开的客户参考工程不同时，新参数成功编译 **8.589s**（内部 8.412s），`status=compiled`、**121 个 `.sr`**、`runtime-bundle` 完整、资源进包校验通过、`UserScripts.js` 审计通过；编译后 PID 48264 仍存活且响应，无残留隐藏 ITP。该次运行证明 F5 确实触发且产物完整。
+- **未完成项（环境阻塞，如实记录）**：随后同一台机器上的隐藏编译连续 45s 停在 InoTouchPad **主页**、不加载命令行工程，进程存活但窗口标题始终为 `InoTouchPad`；带进程/窗口/截图跟踪确认该阻塞发生在窗口就绪前、F5 尚未发送，**与缩短后的等待常量无关**。当前运行环境为：用户已打开 **两个高完整性** `InoTouchPad.exe`（PID 48264 自 03:54 打开客户参考工程，RID 12288；PID 16968 于 11:17 由 explorer.exe 打开 owner 正在编辑的正式现场工程，RID 12288），本 worker 为中等完整性（RID 8192），隐藏非提权实例可能无法并行加载自己的工程。本次决定**不关闭任何可见 ITP**；**编译前后耗时对比、官方示例/裸目录失败路径回归待 owner 关闭可见 ITP 后补测**，不得据此声称多工程编译验收通过。
+- **收益推算（非实测，依据 perf_report §1.1/§4.1/§4.3 基线）**：隐藏编译 9.2–10.7s → 约 **7.2–8.9s**（F5 前省 ~1.0s、稳定确认省 ~0.8s、轮询粒度减半再省 0–0.25s）；模拟器 5.35s → 实测约 **3.0–3.3s**；单次 `verify(compile+simulator)` 15.5s → 推算约 **11.0–12.7s**。若官方示例上 `stable_seconds=0.8` 不稳定，回退到能稳定通过的最小值并记录。
+
+### 性能工作流固化与 MCP 调用参数摘要
+- **Skill 新增「性能工作流（必须遵守）」**：`skills/itp-hmi-designer/SKILL.md` 与 `src/itpeasy/assets/skills/itp-hmi-designer/SKILL.md` 双镜像逐字节一致，写死六条规则：一个画面/一批控件只发一次 `itp_hmiproj_patch(ops=[...])` 或一次 `itp_apply_screen`；改完整批再 `verify` 一次；整页重建优先 `itp_hmiproj_rebuild`；大工程导出用 `out_spec_path` + `include_spec=false` 并按 `screen_id` 迭代；`copy_project_dir` 默认 true 不得传 false；先读现状再一次性生成完整 `ops`。
+- **AGENTS.md 同步硬规则**：新增「性能与 MCP 调用批量化」章节，禁止逐控件写调用与逐处 verify，并明确 rebuild 语义（清除未列出画面、改变 id）与 `allow_partial` 使用边界。
+- **MCP `tools/call` 参数摘要**：每行 `mcp_tool_call` 结构化 stderr JSON 新增 `arg_summary`，包含 `ops_count`（patch）、`auto_compile`、`force_compile`、`run_simulator`、`copy_project_dir`、`screen_id`、`include_spec`、`include_engineering_data`、`has_out_spec_path`、`spec_source` 与 `widgets_count`/`screens_count`/`steps_count` 等白名单标量/计数；不记录完整 `spec`/`screen`/`project`、客户路径或图片数据，JSON-RPC 结果结构不变。
+- **回归测试**：扩展 `tests/test_mcp_tool_timing.py`（`arg_summary` 字段、patch `ops_count`、verify/export 标量、超大内联对象不泄露、代理路径同样记录）；Skill 双镜像一致性继续由既有打包测试锁定。另将两个编译早期中止测试注入 `running_process_detector=lambda: []`，避免机器上已打开现场 ITP 时被单实例门禁误拦（门禁本身另由 `test_runtime_compile_guard.py` 覆盖）。
+
+### 触摸屏型号选择：设备目录、显式 `DeviceType` 与型号模板库
+- **实测确认 `DeviceType` 按型号区分**：同为 `1024×768`，`IT7150E` 写入 `DeviceType=10`，`AP70X` 写入 `DeviceType=13`。分辨率不能代替型号，旧的 3 档分辨率映射保留为“未指定型号”时的向后兼容默认值。
+- **新增 `itp_list_device_models`**：运行时解析本机 `<vendor_dir>/UnifiedDevices/PhysicalDevices/deviceType.xml`（本次安装 57 个型号 / 9 个系列），支持按系列、分辨率、型号子串过滤，并回报每个型号的旋转分辨率、模板注册状态与已标定 `DeviceType`。
+- **新增 `itp_register_device_template`**：把 ITP 手工创建的空白工程整目录注册为指定型号模板，校验型号分辨率，从工程元数据读取 `DeviceType` 并写入本地标定索引（`%LOCALAPPDATA%\itpeasy\device_templates\index.json`）。
+- **`ProjectSpec` 新增 `device_model` / `device_type` / `is_rotate`**：新建工程可精确选型；`itp_hmiproj_rebuild` 优先使用显式 `device_type`，其次使用已注册模板的标定值，默认以该型号模板作为底座，避免 `1024×768` 被错误改写成 IT7150E。未注册且未给 `device_type` 时返回 `DEVICE_MODEL_NOT_CALIBRATED`。
+- **型号元数据回读**：`itp_hmiproj_info` 新增 `device` 块（`device_type` / `screen_size` / `is_rotate` / 同分辨率候选型号）；`itp_hmiproj_export` 导出 `device_type` 与 `is_rotate`。
+- **竖屏写入**：`is_rotate=true` 按元数据属性原有 qtype 写回，并允许 `canvas` 使用旋转后的宽高。
+- **新建工程名不再沿用底座/模板文件名**：无源重建默认用 `ProjectSpec.project_name` 命名输出 `.hmiproj`，同步写 `ScreenList.Id=-1` 的 `Name`，并重定向复制的 `projectInfo.xml` 的 `projectName` / 清空样例 `projectHint`；`itp_hmiproj_rebuild` 新增 `project_name` 参数可显式覆盖。source 模式仍保留源工程身份。
+- MCP 工具总数更新为 **31**；`SKILL.md` 双镜像与 `dsl_schema.md` 已同步型号确认流程。
+
+### 编译产物资源完整性门禁与 runtime.db 占用防护
+- **缺陷 A：残缺 `runtime.bin` 不再被判为完整**。`inspect_compile_artifacts`（`runtime/launcher.py`）新增最小只读 qres 名字表解析，要求 `obj/images/` 下每个非空 `.qm`/`.css` 都出现在 `runtime.bin` 名字表中，不比较任何项目专属大小或条目数；新增 `resource_pack_ok`、`runtime_bin_entries`、`resource_missing`、`runtime_bin_parse_error` 字段与 `stage=resource-pack-incomplete`。ITP 在 `runtime.db` 被占用时产出的 257KB/98 条目残缺包不再放行到 `HMISimulator`，`itp_hmiproj_verify` 的 `ok` 也不再是假阳性。
+- **缺陷 B：编译/模拟前检测 `runtime.db` 文件锁**。`compile_project_hidden`、`run_simulator_verification` 与 `verify_hmiproj_simulator` 复用文件后端 `ensure_not_locked`（`CreateFileW` 共享冲突探测），在清理/编译/启动模拟器前检查工程根与 `obj/runtime.db`；被占用返回 `error_code=RUNTIME_DB_LOCKED`，消息包含占用路径与「关闭占用进程后重试」建议，禁止静默继续。
+- 新增回归测试 `tests/test_runtime_compile_guard.py`（残缺容器、完整容器、不可解析容器、锁场景、verify 入口）；全量回归 **1,377 项**通过（1 项平台 skip）。
+- **现场工程整目录副本实测**：`inspect_compile_artifacts` 返回 `complete=True`/`stage=runtime-bundle`（`runtime.bin` 412,432 B，名字表 142 项 = 121 `.sr` + 8 资源 + 10 `.dat` + `runtime.qrc` + `UserScripts.js` + `images` 目录；与容器内 `runtime.qrc` 的 141 条 + `images` 目录交叉一致）；独占持有 `runtime.db` 时 `check_runtime_db_locks` 返回 `RUNTIME_DB_LOCKED`，`compile_project_hidden` 约 4 ms 内 `blocked` 且 `runtime.bin` 哈希/mtime 与 121 个 `.sr` 均未变化。此为门禁证据，不是 ITP 渲染验收。
+
+### 性能优化第一批：资源预检、编译早期中止、导出批量取名与 patch 默认复制资源
+- **verify 资源预检快速拒绝**：`itp_hmiproj_verify(auto_compile=true)` 在启动 ITP 前识别「只有 `.hmiproj` 的裸 patch 输出」，同时返回缺失的 `fonts`/`images`/`plugins`/`logo.*` 清单，直接返回 `status="blocked"` 与 `error_code="PROJECT_RESOURCES_MISSING"`，不启动 InoTouchPad。现场副本实测裸目录失败 **95.298s → 0.0005s**（进程内重复调用 0.0003s），并给出 `copy_project_dir=true` 修复提示。对含 `projectInfo.xml`/`images/`/`default_logo.*` 等工程载荷的目录不做误杀——消融实验证明官方示例可缺少 `fonts`/`plugins`/`images` 仍能编译。
+- **compile partial-output 阶段早期中止**：隐藏编译在 `partial-output` 阶段连续 20s 无产物变化即快速失败，错误信息包含缺失产物与资源/单实例/保存框排查提示，不再等满 `compile_timeout_s`；每次产物快照变化都会重置计时，慢机器持续生成 `.sr` 不会被误杀。同一裸目录直接 `compile` 实测 **95s 量级 → 26.2s**。
+- **export 批量取名**：全工程导出改为一次 `SELECT Id, Name FROM "Screen"` 预载 `Screen.Id → Name`，替换现场工程 3775 次逐控件 `SELECT Name`（全表扫描不使用绑定参数，不受 SQLite 变量上限影响；Group 的 `source_name` 同步走预载表）。现场副本实测 **16.69s → 4.20s**，且 `spec` / `provenance` / `report` 与逐条查询路径完全一致。
+- **patch 默认复制工程资源**：`apply_hmiproj_patch`、`app.file_ops.patch_hmiproj` 与 MCP `itp_hmiproj_patch` 的 `copy_project_dir` 默认值改为 `true`，输出目录自动带上 `projectInfo.xml`、`logo.*`、`images/`、`fonts/`、`plugins/`、`history/`（仍跳过 `obj/`、`Backups/`），可直接被 `verify(auto_compile=true)` 编译；显式传 `false` 时仍只发布 `.hmiproj`。verify 的资源预检保留为双保险，源文件只读与 `out_path` 语义不变。
+- 新增 12 项定向回归（资源预检不启 ITP、官方示例布局不误杀、partial-output 快速失败且不误杀慢编译、批量取名与逐条结果一致、默认复制/显式关闭复制）；全量 `unittest discover` **1,378 项通过（1 项平台跳过，0 失败，78.1s）**。
+
+### 性能优化第二批：patch/append 减少桥往返、桥 Tier 可观测、ITP 单实例预检与工具耗时日志
+- **patch 少一次全库解密**：`apply_hmiproj_patch` 的 `before` 快照移入唯一的写工作副本会话，在 ops 之前采集；仍保留写后明文 `expected` 与发布后加密回读 `after`，审计语义不变，异常路径不发布。单 op 桥请求 4→3、解密 3→2；同机 Tier 0 两轮各 3 次实测单 op 均值 1.361→1.344 / 1.305 s（主要固定收益是省 1 次全库解密 ≈0.13 s/op），30 次链式解密合计 13.34→9.23 / 9.57 s。**注意**：报告预估的 1.11 s 基于“同时省一次快照”，但 before/expected/after 三次全库摘要均为审计所需，实测未达该数值。
+- **append 审计批量化**：`NativeSqliteCodec.query_many()` 在单次 native bridge 请求内执行多条只读语句；`_table_snapshot` 将逐表 `PRAGMA`+`SELECT` 合并为每侧 2 个批次（89 表工程每侧约 3 次请求，原约 179 次）。现场工程整目录副本两轮实测：append 1 画面/30 控件 3.925→2.846 / 3.205 s，审计 2.763→1.674 / 1.913 s，bridge 请求 556→208；rebuild 局部 0.462→0.473 s（无退化）。错误映射保持 `continue_on_error=False` 的“失败即抛 `HmiprojCodecError`”，并保留无 `query_many` 的 codec 双实现回退路径。
+- **桥传输 Tier 可观测与防降级**：`bridge_cache` 记录最近 Tier 与逐层计数；Tier 1/2/3 首次出现时向 stderr 输出显式降级告警；`itp_doctor` / `itpeasy doctor --json` 通过一次只读 `SELECT 1` 主动探测并输出 `file_backend.bridge_transport`（`last_tier`、`tier_counts`、`degraded`、`probe`）。修复 `cache_dir` 被显式传入时默认禁用 Tier 0 常驻 worker 的隐式行为：现在只有显式 `use_worker=False`（或 `prefer_exe=False`）才关闭 Worker。
+- **ITP 单实例预检**：`compile_project_hidden` 在启动 `InoTouchPad.exe` 前调用 `detect_running_itp_processes()`；发现已打开实例时立即返回 `blocked`，`error` 与新增 `itp_open` 字段给出 PID 与 `itp_close_itp`（`save=true, close=true`）关闭建议，绝不结束未授权进程，避免 90~600 s 超时等待。
+- **MCP 工具耗时日志**：`tools/call` 每次调用向 stderr 输出一行结构化 JSON `{"event":"mcp_tool_call","tool":...,"duration_ms":...,"ok":...,"bridge_tier":...}`，用于现场把墙钟时间归因到 LLM 回合与具体工具；JSON-RPC 结果结构不变。
+- **实测**：现场工程整目录副本（只读原件，所有写入仅发生在 `%TEMP%` 副本）上隐藏编译 `verify(auto_compile=true, force_compile=true, run_simulator=false)` 9.787 s，产物 `complete`、`UserScripts.js` 审计通过，编译后无残留 ITP 进程；本项不构成 HMISimulator 视觉验收。
+- 全量回归 **1,375 项**通过（1 项平台 skip；多次实机运行约 80–95 s）；新增回归覆盖 patch 单写会话、批量快照等值、WITHOUT ROWID、Tier 判定/告警、ITP 单实例拒绝与 MCP 耗时日志。
+
 ## [0.7.6] - 2026-12-10
 
 ### 现场工程备份规则与文档同步

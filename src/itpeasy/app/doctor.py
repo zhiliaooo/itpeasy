@@ -8,13 +8,19 @@ from pathlib import Path
 import platform
 import struct
 import sys
+import time
 from typing import Any
 
 from itpeasy import DSL_SCHEMA_VERSION, __version__
 from itpeasy.backend.capabilities import CLIPBOARD_BACKEND, FILE_BACKEND
-from itpeasy.backend.file.bridge_cache import cached_exe_path, resolve_csc32
+from itpeasy.backend.file.bridge_cache import (
+    cached_exe_path,
+    get_bridge_transport_status,
+    resolve_csc32,
+)
 from itpeasy.backend.file.codec import (
     ENV_VENDOR_DIR,
+    NativeSqliteCodec,
     discover_default_base_project,
     discover_vendor_dirs,
 )
@@ -65,6 +71,7 @@ def run_doctor(
     force_profile: str | None = None,
     read_live_clipboard: bool = False,
     probe_bridge: bool = True,
+    probe_native_sqlite: bool = True,
     registry: ProfileRegistry | None = None,
 ) -> dict[str, Any]:
     """Run a fast, read-only diagnostic covering both offline file and live desktop backends."""
@@ -96,6 +103,32 @@ def run_doctor(
         file_issues.append("32-bit SysWOW64 Windows PowerShell not found.")
     file_ready = (os.name == "nt") and (vendor_dir is not None) and (ps32 is not None)
 
+    # Active native-bridge probe: report the transport tier actually in use
+    # (Tier 0 worker vs the 69 ms / 1.2 s fallbacks) instead of guessing from
+    # cached files.  Read-only: the vendor sample project is only queried.
+    native_probe: dict[str, Any] | None = None
+    if (
+        probe_native_sqlite
+        and file_ready
+        and default_base is not None
+        and default_base.is_file()
+    ):
+        started = time.perf_counter()
+        try:
+            NativeSqliteCodec(vendor_dir=vendor_dir).query(default_base, "SELECT 1")
+            native_probe = {
+                "ok": True,
+                "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            }
+        except Exception as exc:  # noqa: BLE001 - doctor reports the failure
+            native_probe = {
+                "ok": False,
+                "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+    bridge_transport = get_bridge_transport_status()
+    bridge_transport["probe"] = native_probe
+
     # Desktop bridge checks
     uiaccess_installed = is_uiaccess_bridge_installed()
     bridge_url: str | None = None
@@ -116,6 +149,13 @@ def run_doctor(
         )
     if not file_ready:
         recommendations.extend(file_issues)
+    if bridge_transport["degraded"]:
+        recommendations.append(
+            "Native SQLite bridge is running in "
+            f"{bridge_transport['last_tier_label'] or bridge_transport['last_tier']}; "
+            "each query is ~100-1900x slower than the persistent Tier 0 worker. "
+            "Check the cached bridge EXE / AppLocker and avoid use_worker=False."
+        )
     if os.name == "nt" and not uiaccess_installed and bridge_health is None:
         recommendations.append(
             "For live auto-paste & screenshot verification into InoTouchPad, install the optional "
@@ -179,6 +219,7 @@ def run_doctor(
             "powershell_32_found": ps32 is not None,
             "csc_32_found": csc32 is not None,
             "bridge_exe_cached": exe_cache.is_file(),
+            "bridge_transport": bridge_transport,
             "issues": file_issues,
             "capabilities": FILE_BACKEND.to_dict(),
         },

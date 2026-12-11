@@ -983,6 +983,27 @@ PROJECT_SPEC_JSON_SCHEMA: dict[str, Any] = {
             "default": "industrial_light_blue",
         },
         "canvas": CANVAS_JSON_SCHEMA,
+        "device_model": {
+            "type": "string",
+            "description": (
+                "Target InoTouchPad physical-device model name from the local vendor catalog "
+                "(e.g. 'IT7150E'). Validated against `canvas`; with a registered device template "
+                "or an explicit `device_type`, the exact model is written into the project."
+            ),
+        },
+        "device_type": {
+            "type": "integer",
+            "minimum": 0,
+            "description": (
+                "Explicit ITP DeviceType integer stored in `ScreenList.Id=-1`. This is the "
+                "authoritative model selector when provided; per-model values are not derivable "
+                "from `deviceType.xml` alone."
+            ),
+        },
+        "is_rotate": {
+            "type": "boolean",
+            "description": "True requests portrait orientation (swap canvas width/height in the project device metadata).",
+        },
         "start_screen": {"type": "string"},
         "connections": {"type": "array", "items": CONNECTION_SPEC_JSON_SCHEMA},
         "tags": {"type": "array", "items": TAG_SPEC_JSON_SCHEMA},
@@ -1089,7 +1110,8 @@ def render_dsl_schema_markdown(
         "",
         "## 3. 多页 `ProjectSpec` 顶层结构",
         "",
-        "- `project_name`（string）、`theme`（`industrial_light_blue` | `dark_scada` | `clean_gray`）、`canvas`（`{\"width\": 1024, \"height\": 768}`）、`start_screen`（`screen_key`）",
+        "- `project_name`（string）、`theme`（`industrial_light_blue` | `dark_scada` | `clean_gray`）、`canvas`（`{\"width\": 1024, \"height\": 768}`）、`start_screen`（`screen_key`）。新建工程时 `project_name` 同时用于输出 `.hmiproj` 文件名、元数据 `Name` 与 `projectInfo.xml`（可用 `itp_hmiproj_rebuild` 的 `project_name` 参数覆盖）。",
+        "- 设备型号（仅离线 `.hmiproj` 文件轨支持）：`device_model`（厂商目录型号名，如 `\"IT7150E\"`）、`device_type`（ITP `DeviceType` 整数，显式指定时优先级最高）、`is_rotate`（布尔，竖屏）。**`DeviceType` 按型号区分，不能仅凭分辨率推断**；未注册型号模板时必须显式传 `device_type`，或先调用 `itp_register_device_template` 注册该型号的空白工程。",
         "- 5 类画面集合：`screens[]`（普通画面）、`templates[]`（公共模板，通过普通画面的 `templates: [\"<key>\"]` 引用）、`popups[]`（弹窗，通常较小如 `480×260`）、`screen_in_screens[]`（画中画）、`keyboards[]`（自定义键盘）",
         "- 画面内组合：`groups: [{\"name\": \"grp_1\", \"children\": [\"widget_a\", \"widget_b\"]}]`（仅文件轨和剪贴板新建整页支持）",
         "- 工业工程数据表（仅离线 `.hmiproj` 文件轨支持）：",

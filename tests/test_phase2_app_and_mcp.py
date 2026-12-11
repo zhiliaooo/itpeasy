@@ -141,6 +141,55 @@ class TestCapabilityGatesAtExecution(unittest.TestCase):
 
 
 class TestMCPToolsAndResources(unittest.TestCase):
+    def test_patch_copy_project_dir_defaults_to_true(self) -> None:
+        from itpeasy.mcp_server.server import TOOL_DEFINITIONS
+
+        patch_tool = next(
+            tool for tool in TOOL_DEFINITIONS if tool["name"] == "itp_hmiproj_patch"
+        )
+        schema = patch_tool["inputSchema"]["properties"]["copy_project_dir"]
+        self.assertIs(schema["default"], True)
+        self.assertIn("false", schema["description"])
+
+        mcp = MCPDispatcher(
+            controller=_fake_controller(),
+            bridge_ensurer=mock.Mock(),
+        )
+        with mock.patch(
+            "itpeasy.mcp_server.server.patch_hmiproj", return_value={"ok": True}
+        ) as patched:
+            response = mcp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "itp_hmiproj_patch",
+                        "arguments": {
+                            "project_path": "a.hmiproj",
+                            "out_path": "b.hmiproj",
+                            "ops": [],
+                        },
+                    },
+                }
+            )
+        self.assertIsNotNone(response)
+        self.assertIs(patched.call_args.kwargs["copy_project_dir"], True)
+
+    def test_app_patch_copy_project_dir_defaults_to_true(self) -> None:
+        from itpeasy.app.file_ops import patch_hmiproj
+
+        result = mock.Mock()
+        result.to_dict.return_value = {"ok": True}
+        result.audit.passed = True
+        with mock.patch(
+            "itpeasy.app.file_ops.check_itp_open", return_value=(None, None)
+        ), mock.patch(
+            "itpeasy.app.file_ops.apply_hmiproj_patch", return_value=result
+        ) as backend:
+            patch_hmiproj("a.hmiproj", "b.hmiproj", [])
+        self.assertIs(backend.call_args.kwargs["copy_project_dir"], True)
+
     def test_initialize_resources_and_local_only_tools(self) -> None:
         ensurer = mock.Mock()
         mcp = MCPDispatcher(

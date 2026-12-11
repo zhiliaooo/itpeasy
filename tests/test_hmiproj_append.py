@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from itpeasy.backend.file.append import (  # noqa: E402
     HmiprojAppendError,
     SCREEN_NAME_I18N_PROP,
+    _table_snapshot,
     append_to_hmiproj,
 )
 from itpeasy.backend.file.project import build_minimal_screen_data  # noqa: E402
@@ -63,14 +64,29 @@ class _PlainSqliteCodec:
 
     def __init__(self) -> None:
         self.write_calls: list[list[str]] = []
+        self.query_calls = 0
+        self.query_many_calls = 0
+        self.query_batches: list[list[str]] = []
 
-    def query(self, path: Path, sql: str) -> list[list[str | None]]:
+    def _query_rows(self, path: Path, sql: str) -> list[list[str | None]]:
         connection = sqlite3.connect(str(Path(path)))
         try:
             rows = connection.execute(sql).fetchall()
         finally:
             connection.close()
         return [[None if value is None else str(value) for value in row] for row in rows]
+
+    def query(self, path: Path, sql: str) -> list[list[str | None]]:
+        self.query_calls += 1
+        return self._query_rows(path, sql)
+
+    def query_many(
+        self, path: Path, statements: list[str]
+    ) -> list[list[list[str | None]]]:
+        self.query_many_calls += 1
+        batch = [str(statement) for statement in statements]
+        self.query_batches.append(batch)
+        return [self._query_rows(path, statement) for statement in batch]
 
     def _execute(
         self,
@@ -231,6 +247,68 @@ def _i18n_rows(codec: _PlainSqliteCodec, path: Path) -> list[tuple[int, str, str
 
 def _props(blob: bytes) -> dict[str, WidgetProperty]:
     return {prop.key: prop for prop in parse_property_stream(blob, qt_major=4)}
+
+
+class _QueryOnlyCodec:
+    """Legacy codec double without ``query_many`` (single-statement fallback)."""
+
+    def __init__(self) -> None:
+        self.inner = _PlainSqliteCodec()
+        self.query_calls = 0
+
+    def query(self, path: Path, sql: str) -> list[list[str | None]]:
+        self.query_calls += 1
+        return self.inner.query(path, sql)
+
+
+class TestBatchedTableSnapshot(unittest.TestCase):
+    def test_snapshot_uses_three_requests_and_matches_per_query_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_append_batch_") as tmp:
+            project = _seed_project(Path(tmp))
+
+            batched_codec = _PlainSqliteCodec()
+            batched = _table_snapshot(batched_codec, project)
+            self.assertEqual(batched_codec.query_calls, 1)  # table list
+            self.assertEqual(batched_codec.query_many_calls, 2)  # PRAGMA + SELECT
+            self.assertEqual(len(batched_codec.query_batches[0]), len(batched))
+            self.assertEqual(
+                len(batched_codec.query_batches[1]), len(batched)
+            )
+
+            reference_codec = _QueryOnlyCodec()
+            reference = _table_snapshot(reference_codec, project)
+            self.assertEqual(batched, reference)
+            self.assertEqual(reference_codec.query_calls, 1 + 2 * len(batched))
+
+    def test_snapshot_keeps_without_rowid_tables_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_append_rowid_") as tmp:
+            project = _seed_project(Path(tmp))
+            connection = sqlite3.connect(str(project))
+            try:
+                connection.execute(
+                    'CREATE TABLE "NoRowid" ("Key" TEXT PRIMARY KEY, "Value" TEXT) '
+                    "WITHOUT ROWID"
+                )
+                connection.executemany(
+                    'INSERT INTO "NoRowid" ("Key", "Value") VALUES (?, ?)',
+                    [("b", "2"), ("a", "1")],
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            batched_codec = _PlainSqliteCodec()
+            batched = _table_snapshot(batched_codec, project)
+            self.assertIn("NoRowid", batched)
+            self.assertEqual(batched["NoRowid"]["row_count"], 2)
+            self.assertFalse(
+                any(
+                    '"NoRowid"' in statement and "ORDER BY rowid" in statement
+                    for statement in batched_codec.query_batches[1]
+                )
+            )
+            reference = _table_snapshot(_QueryOnlyCodec(), project)
+            self.assertEqual(batched, reference)
 
 
 class TestAppendScreen(unittest.TestCase):

@@ -1346,6 +1346,15 @@ class ProjectSpec:
     project_name: str = ""
     theme: str = "industrial_light_blue"
     canvas: CanvasSpec = field(default_factory=CanvasSpec)
+    #: Target physical device.  ``device_model`` is the vendor catalog name
+    #: (e.g. ``"IT7150E"``); ``device_type`` is the opaque ITP ``DeviceType``
+    #: integer stored in ``ScreenList.Id=-1``.  ``is_rotate`` requests the
+    #: portrait orientation.  A model alone is validated against the canvas but
+    #: does not set ``DeviceType`` unless a registered device template or an
+    #: explicit ``device_type`` provides it.
+    device_model: str = ""
+    device_type: int | None = None
+    is_rotate: bool | None = None
     start_screen: str | None = None
     templates: list[ScreenSpec] = field(default_factory=list)
     popups: list[ScreenSpec] = field(default_factory=list)
@@ -1471,11 +1480,24 @@ class ProjectSpec:
         else:
             raise ValueError("ProjectSpec 'alarm_classes' must be a list.")
 
+        raw_device_type = data.get("device_type")
+        if raw_device_type is not None:
+            if isinstance(raw_device_type, bool) or not isinstance(raw_device_type, int):
+                raise ValueError("ProjectSpec 'device_type' must be an integer ITP DeviceType value.")
+            if raw_device_type < 0:
+                raise ValueError("ProjectSpec 'device_type' must be a non-negative integer.")
+        raw_is_rotate = data.get("is_rotate")
+        if raw_is_rotate is not None and not isinstance(raw_is_rotate, bool):
+            raise ValueError("ProjectSpec 'is_rotate' must be a boolean.")
+
         return cls(
             dsl_version=dsl_version,
             project_name=project_name,
             theme=theme,
             canvas=canvas,
+            device_model=str(data.get("device_model") or "").strip(),
+            device_type=raw_device_type,
+            is_rotate=raw_is_rotate,
             start_screen=str(data["start_screen"]) if data.get("start_screen") is not None else None,
             screens=screens,
             templates=templates,

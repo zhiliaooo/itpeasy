@@ -492,6 +492,111 @@ class TestWidgetNameExport(unittest.TestCase):
         )
 
 
+class TestBatchScreenRowNames(unittest.TestCase):
+    """Preloaded ``Screen.Id -> Name`` maps must match per-row queries."""
+
+    @staticmethod
+    def _props(object_name: str | None = None, text: str | None = None) -> list[WidgetProperty]:
+        props = [
+            WidgetProperty("geometry", 20, 0, (0.0, 0.0, 10.0, 10.0)),
+            WidgetProperty("pos", 26, 0, (0.0, 0.0)),
+        ]
+        if object_name is not None:
+            props.insert(0, WidgetProperty("objectName", 10, 0, object_name))
+        if text is not None:
+            props.append(WidgetProperty("text", 10, 0, text))
+        return props
+
+    @staticmethod
+    def _kwargs(provenance_entry: dict | None = None) -> dict:
+        return {
+            "project_meta": {},
+            "names_by_id": {},
+            "skipped_widgets": [],
+            "unmapped_events": [],
+            "dropped_props": Counter(),
+            "issues": [],
+            "widgets_by_row": {},
+            "provenance_entry": provenance_entry,
+        }
+
+    def test_screen_row_names_uses_one_query(self) -> None:
+        class _Codec:
+            def __init__(self) -> None:
+                self.sql: list[str] = []
+
+            def query(self, _path: Path, sql: str) -> list[list[str | None]]:
+                self.sql.append(sql)
+                return [["1", "输入_11"], ["2", None], ["3", "保存"]]
+
+        codec = _Codec()
+        project = HmiprojProject(codec=codec, path=Path("unused.hmiproj"))
+        self.assertEqual(
+            project.screen_row_names(), {1: "输入_11", 2: "", 3: "保存"}
+        )
+        self.assertEqual(len(codec.sql), 1)
+        self.assertIn('FROM "Screen"', codec.sql[0])
+
+    def test_preloaded_names_match_per_row_lookup(self) -> None:
+        rows = [
+            (100, "Button", self._props("btn_a", "一")),
+            (101, "Button", self._props("btn_b", "二")),
+            (102, "Button", self._props(None, "三")),
+        ]
+        row_names = {100: "输入_11", 101: "输入_12", 102: ""}
+        exporter = _exporter()
+        record = _screen_record(1, "normal")
+        legacy = exporter._export_screen_obj(
+            _FakeScreenProject([], widgets=rows, row_names=row_names),
+            record,
+            **self._kwargs(),
+        )
+
+        class _NoPerRowLookup(_FakeScreenProject):
+            def screen_row_name(self, screen_row_id: int) -> str:
+                raise AssertionError("batch export must not query per row")
+
+        batch = exporter._export_screen_obj(
+            _NoPerRowLookup([], widgets=rows),
+            record,
+            row_names=row_names,
+            **self._kwargs(),
+        )
+        self.assertEqual(batch.to_dict(), legacy.to_dict())
+        self.assertEqual(
+            [widget.name for widget in batch.widgets],
+            ["输入_11", "输入_12", "row_102"],
+        )
+
+    def test_preloaded_group_source_name_matches_per_row_lookup(self) -> None:
+        rows = [
+            (200, "Group", [WidgetProperty("childIds", 10, 0, "100,101,")]),
+        ]
+        row_names = {200: "组_1"}
+        exporter = _exporter()
+        record = _screen_record(1, "normal")
+        legacy_entry: dict = {"groups": [], "widgets": []}
+        exporter._export_screen_obj(
+            _FakeScreenProject([], widgets=rows, row_names=row_names),
+            record,
+            **self._kwargs(legacy_entry),
+        )
+
+        class _NoPerRowLookup(_FakeScreenProject):
+            def screen_row_name(self, screen_row_id: int) -> str:
+                raise AssertionError("batch export must not query per row")
+
+        batch_entry: dict = {"groups": [], "widgets": []}
+        exporter._export_screen_obj(
+            _NoPerRowLookup([], widgets=rows),
+            record,
+            row_names=row_names,
+            **self._kwargs(batch_entry),
+        )
+        self.assertEqual(batch_entry["groups"], legacy_entry["groups"])
+        self.assertEqual(batch_entry["groups"][0]["source_name"], "组_1")
+
+
 class TestClassKindMap(unittest.TestCase):
     def test_reverse_map_basics(self) -> None:
         mapping = build_class_kind_map(_mini_catalog())

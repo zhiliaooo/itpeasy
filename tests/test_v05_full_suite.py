@@ -59,6 +59,8 @@ from itpeasy.runtime.simulator import (
     encode_rgb_png,
 )
 
+from tests._runtime_artifacts import build_qres
+
 
 def _sample_png_bytes() -> bytes:
     return encode_rgb_png(4, 4, bytes([40, 120, 220] * 16))
@@ -603,7 +605,7 @@ class TestImageAssetsAndUserScriptsAudit(unittest.TestCase):
                 (root / "obj" / "runtime.db").write_bytes(b"db")
                 (root / "runtime.ini").write_bytes(b"ini")
                 (root / "runtime.db").write_bytes(b"db")
-                (root / "runtime.bin").write_bytes(b"bin")
+                (root / "runtime.bin").write_bytes(build_qres(("1.sr",)))
                 (root / "obj" / "images" / "UserScripts.js").write_text(
                     'function bad_fn() { var x = SmartTags("BrokenTag"); }\n',
                     encoding="utf-8",
@@ -622,6 +624,7 @@ class TestImageAssetsAndUserScriptsAudit(unittest.TestCase):
                 key_sender=lambda _h, _k: True,
                 click_sender=lambda _h, _x, _y: True,
                 sleep_fn=lambda _s: None,
+                project_window_finder=lambda _project: [],
             )
             self.assertEqual(result.status, "failed")
             self.assertIsNotNone(result.script_audit)

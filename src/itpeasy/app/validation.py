@@ -14,6 +14,9 @@ from itpeasy.dsl.models import ProjectSpec, ScreenSpec
 from itpeasy.dsl.validator import validate_project, validate_screen
 from itpeasy.version.registry import ProfileRegistry
 
+from .device_models import validate_project_device
+from .device_templates import resolve_device_type
+
 VALIDATE_BACKENDS: dict[str, BackendCapabilities] = {
     FILE_BACKEND.name: FILE_BACKEND,
     CLIPBOARD_BACKEND.name: CLIPBOARD_BACKEND,
@@ -100,6 +103,41 @@ def validate_project_plan(
     )
     val = validate_project(proj, manifest=manifest, catalog=catalog)
     payload = val.to_dict()
+    if proj.device_model or proj.device_type is not None or proj.is_rotate is not None:
+        resolved_device_type = resolve_device_type(proj.device_model) if proj.device_model else None
+        device = validate_project_device(
+            proj.to_dict(),
+            resolved_device_type=resolved_device_type,
+        )
+        device_errors = list(device["errors"])
+        if proj.device_model and proj.device_type is None and resolved_device_type is None:
+            device_errors.append(
+                f"DEVICE_MODEL_NOT_CALIBRATED: device_model {proj.device_model!r} has no "
+                "registered device template; register one with itp_register_device_template "
+                "or pass an explicit device_type."
+            )
+        for message in device_errors:
+            payload["errors"].append(
+                {
+                    "severity": "error",
+                    "code": "DEVICE_MODEL_INVALID",
+                    "widget": None,
+                    "message": message,
+                }
+            )
+        for message in device["warnings"]:
+            payload["warnings"].append(
+                {
+                    "severity": "warning",
+                    "code": "DEVICE_MODEL_WARNING",
+                    "widget": None,
+                    "message": message,
+                }
+            )
+        payload["device"] = device
+        payload["error_count"] = len(payload["errors"])
+        payload["warning_count"] = len(payload["warnings"])
+        payload["valid"] = not payload["errors"]
     if caps is not None:
         if include_backend_name:
             payload["backend"] = caps.name

@@ -75,9 +75,14 @@ SCREEN_NAME_I18N_PROP = "name"
 #: text ``'NULL'`` and renders BLOBs as ``X'..'`` so binary columns survive the
 #: text-only native bridge.
 _TABLE_LIST_SQL = (
-    "SELECT name FROM sqlite_master WHERE type = 'table' "
+    "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
     "AND name NOT LIKE 'sqlite_%' ORDER BY name"
 )
+
+#: Upper bound on statements sent in one bridge request.  The whole audit is
+#: normally two batches; the cap only guards pathological (very wide) projects
+#: from building an oversized JSON payload.
+_SNAPSHOT_BATCH_STATEMENTS = 200
 
 
 class HmiprojAppendError(ValueError):
@@ -103,24 +108,76 @@ def _row_hash(values: Iterable[str | None]) -> str:
     return digest.hexdigest()
 
 
+def _query_many(
+    codec: Any, path: Path, statements: list[str]
+) -> list[list[list[str | None]]]:
+    """Run statements in one bridge request when the codec supports batching.
+
+    Third-party codec doubles that only implement :meth:`query` keep working
+    through the per-statement fallback, which receives the same prepared SQL.
+    """
+
+    if not statements:
+        return []
+    batch = getattr(codec, "query_many", None)
+    if callable(batch):
+        return batch(path, statements)
+    return [codec.query(path, statement) for statement in statements]
+
+
+def _snapshot_batches(
+    codec: Any, path: Path, statements: list[str]
+) -> list[list[list[str | None]]]:
+    results: list[list[list[str | None]]] = []
+    for start in range(0, len(statements), _SNAPSHOT_BATCH_STATEMENTS):
+        results.extend(
+            _query_many(
+                codec, path, statements[start : start + _SNAPSHOT_BATCH_STATEMENTS]
+            )
+        )
+    return results
+
+
 def _table_snapshot(
     codec: Any, path: Path
 ) -> dict[str, dict[str, Any]]:
-    """Return per-table ordered row hashes for the subset/equality audit."""
+    """Return per-table ordered row hashes for the subset/equality audit.
+
+    The audit used to issue one ``PRAGMA table_info`` plus one ``SELECT`` per
+    table on both the base and output copies (roughly 350 bridge round trips for
+    a 89-table project).  Both phases are now batched into a single request per
+    copy, without changing which rows are hashed.
+    """
+
+    tables = [
+        (str(row[0]), str(row[1] or ""))
+        for row in codec.query(path, _TABLE_LIST_SQL)
+        if row and row[0]
+    ]
+    if not tables:
+        return {}
+
+    pragma_results = _snapshot_batches(
+        codec,
+        path,
+        [
+            f"PRAGMA table_info({_quote_identifier(table_name)})"
+            for table_name, _create_sql in tables
+        ],
+    )
+    if len(pragma_results) != len(tables):
+        raise HmiprojAppendError(
+            "table snapshot PRAGMA batch returned "
+            f"{len(pragma_results)} of {len(tables)} results"
+        )
 
     snapshot: dict[str, dict[str, Any]] = {}
-    for (table_name,) in codec.query(path, _TABLE_LIST_SQL):
-        if not table_name:
-            continue
-        columns = [
-            row[1]
-            for row in codec.query(
-                path, f"PRAGMA table_info({_quote_identifier(table_name)})"
-            )
-            if row[1]
-        ]
+    select_statements: list[str] = []
+    select_tables: list[str] = []
+    for (table_name, create_sql), pragma_rows in zip(tables, pragma_results):
+        columns = [row[1] for row in pragma_rows if row[1]]
         if not columns:
-            snapshot[str(table_name)] = {
+            snapshot[table_name] = {
                 "row_count": 0,
                 "row_hashes": (),
                 "sha256": hashlib.sha256(b"").hexdigest(),
@@ -130,12 +187,22 @@ def _table_snapshot(
             f"quote({_quote_identifier(column)})" for column in columns
         )
         statement = f"{select} FROM {_quote_identifier(table_name)}"
-        try:
-            rows = codec.query(path, statement + " ORDER BY rowid")
-        except Exception:  # noqa: BLE001 - WITHOUT ROWID tables fall back to table order
-            rows = codec.query(path, statement)
+        # WITHOUT ROWID tables have no rowid; detect them from the schema instead
+        # of paying a failed bridge request for the fallback.
+        if "WITHOUT ROWID" not in create_sql.upper():
+            statement += " ORDER BY rowid"
+        select_statements.append(statement)
+        select_tables.append(table_name)
+
+    row_results = _snapshot_batches(codec, path, select_statements)
+    if len(row_results) != len(select_tables):
+        raise HmiprojAppendError(
+            "table snapshot SELECT batch returned "
+            f"{len(row_results)} of {len(select_tables)} results"
+        )
+    for table_name, rows in zip(select_tables, row_results):
         ordered_hashes = [_row_hash(row) for row in rows]
-        snapshot[str(table_name)] = {
+        snapshot[table_name] = {
             "row_count": len(ordered_hashes),
             "row_hashes": tuple(sorted(ordered_hashes)),
             "sha256": hashlib.sha256(

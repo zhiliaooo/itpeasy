@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import contextlib
+import io
 
 from itpeasy.app.doctor import run_doctor
 from itpeasy.backend.file import bridge_cache
@@ -106,6 +108,7 @@ class TestBridgeCacheUnit(unittest.TestCase):
                     timeout_s=15.0,
                     cache_dir=cache_dir,
                     prefer_exe=True,
+                    use_worker=False,
                 )
 
             self.assertTrue(result["ok"])
@@ -115,6 +118,10 @@ class TestBridgeCacheUnit(unittest.TestCase):
             self.assertIn("-AssemblyPath", calls[1])
             asm_arg = calls[1][calls[1].index("-AssemblyPath") + 1]
             self.assertEqual(Path(asm_arg), bridge_cache.cached_dll_path(cache_dir))
+            self.assertEqual(
+                bridge_cache.get_bridge_transport_status()["last_tier"],
+                "tier3_powershell",
+            )
 
     def test_timeout_propagates_without_fallback(self) -> None:
         with tempfile.TemporaryDirectory(prefix="itpeasy_timeout_unit_") as tmp:
@@ -143,6 +150,7 @@ class TestBridgeCacheUnit(unittest.TestCase):
                         timeout_s=5.0,
                         cache_dir=cache_dir,
                         prefer_exe=True,
+                        use_worker=False,
                     )
 
     def test_worker_timeout_kills_process_and_raises(self) -> None:
@@ -184,11 +192,100 @@ class TestBridgeCacheUnit(unittest.TestCase):
         self.assertTrue(killed)
         self.assertIsNone(worker._proc)
 
+    def test_explicit_cache_dir_keeps_tier0_worker_enabled(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_tier0_cachedir_") as tmp:
+            root = Path(tmp)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            fake_exe = bridge_cache.cached_exe_path(cache_dir)
+            fake_exe.write_bytes(b"MZ")
+            fake_ps = root / "powershell.exe"
+            fake_ps.write_bytes(b"ps")
+            requests: list[dict[str, object]] = []
+
+            class _FakeWorker:
+                def send(self, request, *, timeout_s):
+                    requests.append(dict(request))
+                    return True, {"ok": True, "error": None, "results": [{"rows": [["1"]]}]}
+
+            with (
+                mock.patch.object(
+                    bridge_cache, "ensure_cached_exe", return_value=(fake_exe, False)
+                ),
+                mock.patch.object(
+                    bridge_cache, "_get_worker", return_value=_FakeWorker()
+                ),
+                mock.patch.object(
+                    bridge_cache, "_run_exe_once", side_effect=AssertionError("tier1 must not run")
+                ),
+            ):
+                result = bridge_cache.run_native_bridge(
+                    request={"operation": "exec", "statements": ["SELECT 1"]},
+                    powershell_path=fake_ps,
+                    timeout_s=5.0,
+                    cache_dir=cache_dir,
+                    prefer_exe=True,
+                )
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(
+                bridge_cache.get_bridge_transport_status()["last_tier"],
+                "tier0_worker",
+            )
+
+    def test_use_worker_false_falls_back_to_tier1_and_warns(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="itpeasy_tier1_explicit_") as tmp:
+            root = Path(tmp)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            fake_exe = bridge_cache.cached_exe_path(cache_dir)
+            fake_exe.write_bytes(b"MZ")
+            fake_ps = root / "powershell.exe"
+            fake_ps.write_bytes(b"ps")
+            stderr = io.StringIO()
+
+            with (
+                mock.patch.object(
+                    bridge_cache, "ensure_cached_exe", return_value=(fake_exe, False)
+                ),
+                mock.patch.object(
+                    bridge_cache, "_get_worker", side_effect=AssertionError("tier0 must be disabled")
+                ),
+                mock.patch.object(
+                    bridge_cache,
+                    "_run_exe_once",
+                    return_value=(True, {"ok": True, "error": None, "results": [{"rows": [["1"]]}]}),
+                ),
+                contextlib.redirect_stderr(stderr),
+            ):
+                result = bridge_cache.run_native_bridge(
+                    request={"operation": "exec", "statements": ["SELECT 1"]},
+                    powershell_path=fake_ps,
+                    timeout_s=5.0,
+                    cache_dir=cache_dir,
+                    prefer_exe=True,
+                    use_worker=False,
+                )
+
+            self.assertTrue(result["ok"])
+            status = bridge_cache.get_bridge_transport_status()
+            self.assertEqual(status["last_tier"], "tier1_exe")
+            self.assertEqual(status["tier_counts"]["tier1_exe"], 1)
+            warning = stderr.getvalue()
+            self.assertIn("[itpeasy-bridge]", warning)
+            self.assertIn("tier1_exe", warning)
+            self.assertIn("degraded", warning)
+
     def test_doctor_reports_cache_fields(self) -> None:
         report = run_doctor(probe_bridge=False)
         self.assertIn("cache_dir", report["paths"])
         self.assertIn("csc_32_found", report["file_backend"])
         self.assertIn("bridge_exe_cached", report["file_backend"])
+        transport = report["file_backend"]["bridge_transport"]
+        self.assertIn("last_tier", transport)
+        self.assertIn("tier_counts", transport)
+        self.assertIn("degraded", transport)
 
 
 class TestBridgeCacheLiveVendor(unittest.TestCase):
@@ -218,7 +315,9 @@ class TestBridgeCacheLiveVendor(unittest.TestCase):
             db_copy = unicode_dir / "样例_copy.hmiproj"
             shutil.copy2(self.base, db_copy)
 
-            codec = NativeSqliteCodec(cache_dir=cache_dir, prefer_exe=True)
+            codec = NativeSqliteCodec(
+                cache_dir=cache_dir, prefer_exe=True, use_worker=False
+            )
             exe_file = bridge_cache.cached_exe_path(cache_dir)
             self.assertFalse(exe_file.exists())
 
@@ -260,7 +359,9 @@ class TestBridgeCacheLiveVendor(unittest.TestCase):
             exe_file = bridge_cache.cached_exe_path(cache_dir)
             exe_file.write_bytes(b"CORRUPT_NOT_A_PE_BINARY")
 
-            codec = NativeSqliteCodec(cache_dir=cache_dir, prefer_exe=True)
+            codec = NativeSqliteCodec(
+                cache_dir=cache_dir, prefer_exe=True, use_worker=False
+            )
             rows = codec.query(self.base, "SELECT 123")
             self.assertEqual(rows, [["123"]])
             # Corrupted binary was replaced with a valid PE executable ("MZ")
@@ -271,7 +372,9 @@ class TestBridgeCacheLiveVendor(unittest.TestCase):
             root = Path(tmp)
             cache_dir = root / "cache"
             dll_file = bridge_cache.cached_dll_path(cache_dir)
-            codec = NativeSqliteCodec(cache_dir=cache_dir, prefer_exe=False)
+            codec = NativeSqliteCodec(
+                cache_dir=cache_dir, prefer_exe=False, use_worker=False
+            )
 
             # 1st call builds cached DLL
             self.assertEqual(codec.query(self.base, "SELECT 'tier2'"), [["tier2"]])
@@ -294,7 +397,9 @@ class TestBridgeCacheLiveVendor(unittest.TestCase):
             blocking_file = root / "not_a_dir"
             blocking_file.write_text("blocker", encoding="utf-8")
 
-            codec = NativeSqliteCodec(cache_dir=blocking_file, prefer_exe=True)
+            codec = NativeSqliteCodec(
+                cache_dir=blocking_file, prefer_exe=True, use_worker=False
+            )
             self.assertEqual(codec.query(self.base, "SELECT 'tier3'"), [["tier3"]])
 
     def test_tier0_persistent_worker_reuses_process_and_recovers_after_crash(self) -> None:

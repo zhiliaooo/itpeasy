@@ -101,7 +101,7 @@ class _ProjectorMixin:
         dropped_props: Counter[str],
         issues: list[ExportIssue],
         widgets_by_row: dict[int, dict[str, Any]],
-        provenance_entry: dict[str, Any] | None = None,
+        provenance_entry: dict[str, Any] | None = None, row_names: dict[int, str] | None = None,
     ) -> ScreenSpec:
         """Build one screen; events are attached later, then to_dict serialises."""
 
@@ -318,7 +318,7 @@ class _ProjectorMixin:
                         ExportIssue(
                             code="GROUP_REQUIRES_PROVENANCE",
                             screen_list_id=record.screen_list_id,
-                            widget=self._widget_label(props, row_id, project),
+                            widget=self._widget_label(props, row_id, project, row_names),
                             message=(
                                 f"Group row {row_id} needs the provenance side-car "
                                 "to be restored; skipped without it"
@@ -341,7 +341,7 @@ class _ProjectorMixin:
                         ExportIssue(
                             code="GROUP_CHILD_IDS_UNPARSED",
                             screen_list_id=record.screen_list_id,
-                            widget=self._widget_label(props, row_id, project),
+                            widget=self._widget_label(props, row_id, project, row_names),
                             message=(
                                 f"Group row {row_id}: {exc}; child relationships "
                                 "are not recorded"
@@ -351,7 +351,7 @@ class _ProjectorMixin:
                 group_entry: dict[str, Any] = {
                     "role": "group",
                     "source_screen_row_id": row_id,
-                    "source_name": project.screen_row_name(row_id),
+                    "source_name": self._screen_row_name(project, row_id, row_names),
                     "child_ids": child_ids,
                     "property_keys": [prop.key for prop in props],
                     "data_len": len(
@@ -362,7 +362,7 @@ class _ProjectorMixin:
                     group_entry["parse_error"] = parse_error
                 provenance_entry["groups"].append(group_entry)
                 continue
-            label = self._widget_label(props, row_id, project)
+            label = self._widget_label(props, row_id, project, row_names)
             kind = self.class_kind.get(class_name or "")
             if kind is None:
                 skipped_widgets.append(

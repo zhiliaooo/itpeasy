@@ -51,8 +51,16 @@ SCREEN_IS_MODAL_KEY = "isModal"
 SCREEN_ANIMATION_KEY = "ScreenAnimation"
 #: Screen-level i18n font map (opaque QMap<QString, QFont> bytes).
 SCREEN_I18N_FONTS_KEY = "i18nFonts"
+#: Project-level display name (QVariant QString) in the metadata row.
+PROJECT_NAME_KEY = "Name"
 #: Project-level canvas, stored in the ``ScreenList.Id=-1`` metadata row.
 PROJECT_SCREEN_SIZE_KEY = "ScreenSize"
+#: Project-level device model enum, stored in the same metadata row.  The
+#: value is per-model (verified: IT7150E=10 and AP70X=13 at 1024x768).
+PROJECT_DEVICE_TYPE_KEY = "DeviceType"
+#: Project-level orientation flag (QVariant bool on vendor samples, int on
+#: some user projects; write back using the property's existing qtype).
+PROJECT_IS_ROTATE_KEY = "IsRotate"
 #: Popup titles are i18n-backed; the editor reads the display text from the
 #: ``i18n`` table.  This report key tracks that companion write.
 SCREEN_TITLE_I18N_KEY = "titlei18n"

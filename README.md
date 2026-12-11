@@ -24,13 +24,13 @@
 
 ```powershell
 # 方式 A：在线一键安装 / 升级最新版（pip）
-pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.6/itpeasy-0.7.6-py3-none-any.whl
+pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.7/itpeasy-0.7.7-py3-none-any.whl
 
 # 方式 B：用 uv 安装为全局命令行工具
-uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.6/itpeasy-0.7.6-py3-none-any.whl
+uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.7/itpeasy-0.7.7-py3-none-any.whl
 
 # 方式 C：内网/离线电脑（提前下载 .whl 后拷贝安装，无需联网）
-pip install --no-deps .\itpeasy-0.7.6-py3-none-any.whl
+pip install --no-deps .\itpeasy-0.7.7-py3-none-any.whl
 
 # 方式 D：从源码仓库安装（开发者；如需多页工程树 OCR 可加装 ".[ocr]"）
 pip install .
@@ -105,7 +105,7 @@ itpeasy doctor --json
 
 ---
 
-## 核心能力一览（共 29 个 MCP 工具）
+## 核心能力一览（共 31 个 MCP 工具）
 
 ### 离线工程、设计稿导入与元数据工具（零权限、无需打开 ITP）
 | MCP 工具 | 用途 |
@@ -118,7 +118,9 @@ itpeasy doctor --json
 | `itp_hmiproj_export` | 将已有 `.hmiproj` 工程无损导出为标准 DSL JSON（含 PLC 连接/变量/报警类/报警）与 `.provenance.json` |
 | `itp_hmiproj_patch` | 对已有 `.hmiproj` 执行局部无损补丁（控件文本/位置、画面属性、连接 IP、变量与事件绑定），未命中数据逐字节不变 |
 | `itp_hmiproj_append` | **向已有 `.hmiproj` 增量追加普通画面或控件**（旧行逐字节不变、自动 i18n/图片/导航解析/标签绑定，失败不留半成品） |
-| `itp_hmiproj_rebuild` | 有源保真或无源编译重建 `.hmiproj` 副本（自动同步多页 `i18n`、报警类、图片资产与 QSS，默认拦截 13 类崩溃控件） |
+| `itp_hmiproj_rebuild` | 有源保真或无源编译重建 `.hmiproj` 副本（自动同步多页 `i18n`、报警类、图片资产与 QSS，默认拦截 13 类崩溃控件；支持 `device_model` / `device_type` / `is_rotate` 精确选型；新建工程按 `project_name` 命名输出文件、元数据 `Name` 与 `projectInfo.xml`） |
+| `itp_list_device_models` | 解析本机厂商 `deviceType.xml`，列出全部触摸屏型号、系列、分辨率、旋转分辨率、已注册型号模板与已标定 `DeviceType` |
+| `itp_register_device_template` | 将 ITP 手工创建的空白工程注册为指定型号的可复用模板（整目录入库、分辨率校验、记录 `model → DeviceType` 标定） |
 | `itp_hmiproj_verify` | 后台隐形桌面非提权自动 `F5` 编译 + `UserScripts.js` 审计 + `HMISimulator` 截屏与点击交互验收（不抢前台焦点） |
 | `itp_hmiproj_configure` | 一站式读写工程子系统：脚本/调度器、数据日志/报警日志、趋势通道、配方与 MQTT |
 | `itp_hmiproj_i18n` | 32 语种 `i18n` 批量导出、缺漏审计与精准单语种回填 |
@@ -126,6 +128,8 @@ itpeasy doctor --json
 | `itp_import_point_table` | CSV/TSV/JSON PLC 点表一键导入（覆盖 18 驱动地址强校验、只读输入保护与控件绑定） |
 | `itp_import_session` | **客户端无关的设计稿与位图截图强制导入状态机**（优先推荐）：支持 `source="ardot"`（自动下载 JSONL、补采截断子树/多容器布局/视觉属性）与 `source="image"`（目标分辨率确认门禁、分栏/侧边栏量尺与刻度图、Logo/P&ID 工艺图无损裁片转原生 `GraphicsView`、无头 Edge 像素 Diff 硬门禁与三联热力图），一键直出加密 `.hmiproj` 并截屏验收 |
 | `itp_import_design` | 7 阶段一次性导入 Ardot、Figma、Google Stitch、HTML/Tailwind 设计稿 |
+
+> **触摸屏型号选择**：`itp_list_device_models` 读取本机厂商目录（本次安装 57 个型号）；`.hmiproj` 的 `DeviceType` 按型号区分（实测 `IT7150E=10`、`AP70X=13`，同分辨率也不同）。新建工程时，已注册模板的型号只需传 `device_model`，引擎会自动使用该型号空白工程作为底座；未注册时传 `device_type`，或先用 `itp_register_device_template` 把 ITP 手工创建的空白工程注册为模板。
 
 ### 在线桌面联动工具（配合运行中的 InoTouchPad）
 | MCP 工具 | 用途 |

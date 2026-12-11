@@ -16,6 +16,7 @@ from itpeasy.qt.datastream import (
 )
 
 from ..codec import NativeSqliteCodec
+from ..device_catalog import RESOLUTION_DEVICE_TYPE_DEFAULTS
 from ..models import ScreenKind
 from ..project import (
     QT_TYPE_BOOL,
@@ -34,6 +35,7 @@ from .constants import (
     METADATA_SCREEN_LIST_ID,
     MODAL_SCREEN_KINDS,
     PRESERVED_SCREEN_KINDS,
+    PROJECT_DEVICE_TYPE_KEY,
     PROJECT_SCREEN_SIZE_KEY,
     SCREEN_ANIMATION_KEY,
     SCREEN_BACKGROUND_KEY,
@@ -612,21 +614,28 @@ def _apply_project_canvas(
         name="<project>",
         warnings=warnings,
     )
-    # Keep DeviceType in sync with the requested canvas resolution so
-    # InoTouchPad / HMISimulator does not clip a 1024x768 or 1920x1080 project
-    # to the base template's 800x480 IT7070 viewport.
-    target_device = {(800, 480): 2, (1024, 768): 10, (1920, 1080): 5}.get(value)
-    if target_device is not None:
-        existing_dev = next((prop for prop in properties if prop.key == "DeviceType"), None)
-        if (
-            existing_dev is not None
-            and existing_dev.qtype == 2
-            and existing_dev.value != target_device
-        ):
-            try:
-                writer.set_screen_property(
-                    METADATA_SCREEN_LIST_ID, "DeviceType", target_device, qtype=2
-                )
-            except HmiprojProjectError as exc:
-                warnings.append(f"project DeviceType not synced to {target_device}: {exc}")
+    # Legacy resolution fallback: only when the spec does not request an exact
+    # model/type.  Explicit selection is handled by ``_apply_project_device``
+    # so a registered template's DeviceType (e.g. AP70X=13) is never
+    # overwritten by the 1024x768 default (IT7150E=10).
+    if spec.get("device_type") is None and not str(spec.get("device_model") or "").strip():
+        target_device = RESOLUTION_DEVICE_TYPE_DEFAULTS.get(value)
+        if target_device is not None:
+            existing_dev = next(
+                (prop for prop in properties if prop.key == PROJECT_DEVICE_TYPE_KEY), None
+            )
+            if (
+                existing_dev is not None
+                and existing_dev.qtype == QT_TYPE_INT
+                and existing_dev.value != target_device
+            ):
+                try:
+                    writer.set_screen_property(
+                        METADATA_SCREEN_LIST_ID,
+                        PROJECT_DEVICE_TYPE_KEY,
+                        target_device,
+                        qtype=QT_TYPE_INT,
+                    )
+                except HmiprojProjectError as exc:
+                    warnings.append(f"project DeviceType not synced to {target_device}: {exc}")
     return report

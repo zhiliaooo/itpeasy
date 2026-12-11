@@ -479,18 +479,19 @@ def apply_hmiproj_patch(
     *,
     force: bool = False,
     codec: NativeSqliteCodec | None = None,
-    copy_project_dir: bool = False,
+    copy_project_dir: bool = True,
 ) -> PatchResult:
     """Apply a surgical patch from ``src`` to a new ``out`` project.
 
-    ``src`` is snapshotted read-only, all operations run inside one working
-    transaction, and the re-encrypted output is audited table-by-table and
-    control-by-control before it is atomically published.  The source file is
-    never modified.
+    ``src`` is never modified: one decrypted working copy is snapshotted before
+    the operations run, the re-encrypted output is audited table-by-table and
+    control-by-control against that snapshot and the in-transaction state, and
+    only then is it atomically published.
 
-    ``copy_project_dir=True`` also copies ``projectInfo.xml`` and resource
-    subdirectories from the source project directory into the output directory
-    (useful when the result must be opened directly in InoTouchPad).
+    ``copy_project_dir`` (default ``True``) also copies ``projectInfo.xml``,
+    ``logo.*`` and resource subdirectories from the source project directory
+    into the output directory, so the result can be compiled directly by
+    InoTouchPad; pass ``False`` to publish only the ``.hmiproj`` file.
     """
 
     src_path = Path(src)
@@ -515,10 +516,12 @@ def apply_hmiproj_patch(
     staged = out_path.parent / f".{out_path.name}.{uuid4().hex}.staged.hmiproj"
 
     try:
-        with codec.open_working_db(src_path, write=False) as con:
-            before = _snapshot(con)
-
         with codec.open_working_db(src_path, out=staged, write=True) as con:
+            # Snapshot the source before any operation runs on the same
+            # decrypted working copy that will be re-encrypted.  The previous
+            # flow opened (and decrypted) the source three times just to take
+            # this "before" snapshot.
+            before = _snapshot(con)
             outcomes = _execute_ops(con, normalized)
             expected = _snapshot(con)
 
@@ -2015,6 +2018,13 @@ def _copy_project_sidecars(src_path: Path, out_path: Path) -> None:
     project_info = src_dir / "projectInfo.xml"
     if project_info.is_file():
         shutil.copy2(project_info, out_dir / project_info.name)
+
+    # ``logo.*`` is a top-level compile input (ITP reads logo.hex/png beside
+    # the project), so it must travel with the sidecar copy rather than being
+    # left behind with the source directory.
+    for logo in sorted(src_dir.glob("logo.*")):
+        if logo.is_file():
+            shutil.copy2(logo, out_dir / logo.name)
 
     for child in sorted(src_dir.iterdir()):
         if not child.is_dir():

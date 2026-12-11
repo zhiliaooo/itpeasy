@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import tempfile
 from typing import Any
 
@@ -48,13 +49,19 @@ from itpeasy.dsl.point_table import (
 from itpeasy.dsl.script_lint import lint_qtscript
 from itpeasy.dsl.validator import validate_project
 from itpeasy.runtime import (
+    RUNTIME_DB_LOCKED,
     SimulatorStep,
+    check_runtime_db_locks,
     compile_project_hidden,
     inspect_compile_artifacts,
+    inspect_project_resources,
+    is_bare_project_output,
     run_simulator_verification,
 )
 
 from .itp_preflight import attach_warning, check_itp_open
+from .device_models import extract_project_device, read_project_device, validate_project_device
+from .device_templates import resolve_device_template, resolve_device_type
 
 
 def inspect_hmiproj(
@@ -68,10 +75,15 @@ def inspect_hmiproj(
     info = active_codec.read_info(path)
     project = HmiprojProject(codec=active_codec, path=path)
     screens = project.list_screens()
+    try:
+        device = {"ok": True, **extract_project_device(project)}
+    except Exception as exc:  # noqa: BLE001 - device inspection stays non-fatal
+        device = {"ok": False, "error": str(exc)}
     return {
         "ok": True,
         "path": str(path),
         "info": info.to_dict(),
+        "device": device,
         "screen_count": len(screens),
         "screens": [
             {
@@ -177,6 +189,50 @@ def _parse_project_spec_for_gate(raw_spec: dict[str, Any]) -> ProjectSpec | None
     return None
 
 
+def _normalize_output_project_name(raw: str | None) -> str | None:
+    """Return a safe ``<name>.hmiproj`` file name, or ``None`` when unset."""
+
+    candidate = str(raw or "").strip()
+    if not candidate:
+        return None
+    if (
+        "/" in candidate
+        or "\\" in candidate
+        or ".." in candidate
+        or Path(candidate).name != candidate
+    ):
+        raise ValueError(f"project_name {raw!r} must be a plain file name")
+    return candidate if candidate.lower().endswith(".hmiproj") else f"{candidate}.hmiproj"
+
+
+def _update_project_info_names(project_dir: Path, project_name: str) -> dict[str, Any]:
+    """Retarget the copied sample ``projectInfo.xml`` at the new project name."""
+
+    path = project_dir / "projectInfo.xml"
+    if not path.is_file():
+        return {"updated": False, "reason": "projectInfo.xml not present"}
+    try:
+        import xml.etree.ElementTree as ET
+
+        text = path.read_text(encoding="utf-8-sig")
+        root = ET.fromstring(text)
+        changed = False
+        for language in root.findall("Language"):
+            name_node = language.find("projectName")
+            if name_node is not None and (name_node.text or "") != project_name:
+                name_node.text = project_name
+                changed = True
+            hint_node = language.find("projectHint")
+            if hint_node is not None and (hint_node.text or ""):
+                hint_node.text = ""
+                changed = True
+        if changed:
+            path.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        return {"updated": changed, "path": str(path)}
+    except Exception as exc:  # noqa: BLE001 - sample metadata is non-fatal
+        return {"updated": False, "warning": f"projectInfo.xml not updated: {exc}"}
+
+
 def rebuild_hmiproj_spec(
     spec: str | Path | dict[str, Any] | ProjectSpec,
     out_dir: str | Path,
@@ -189,6 +245,7 @@ def rebuild_hmiproj_spec(
     align_z_value: bool = False,
     transaction_mode: str = "single",
     acknowledge_itp_open: bool = False,
+    project_name: str | None = None,
     codec: NativeSqliteCodec | None = None,
 ) -> dict[str, Any]:
     """Validate backend capabilities and rebuild an encrypted ``.hmiproj`` copy from DSL.
@@ -203,52 +260,127 @@ def rebuild_hmiproj_spec(
     """
     src_path = Path(source_project) if source_project is not None else None
     base_path = Path(base_project) if base_project is not None else None
+    base_explicit = base_path is not None
     base_auto_discovered = False
-    if src_path is None and base_path is None:
-        base_path = discover_default_base_project()
-        if base_path is not None:
-            base_auto_discovered = True
-        else:
-            raise ValueError(
-                "base_project is required when source_project is omitted and no "
-                "official InoTouchPad sample .hmiproj was found under <vendor_dir>/examples/."
-            )
-
-    guard_project = src_path if src_path is not None else base_path
-    hard_error: dict[str, Any] | None = None
-    warning: dict[str, Any] | None = None
-    if guard_project is not None:
-        hard_error, warning = check_itp_open(
-            guard_project,
-            output_dir=Path(out_dir),
-            acknowledge=bool(acknowledge_itp_open),
-        )
-        if hard_error is not None:
-            return hard_error
+    base_from_device_template = False
+    device_report: dict[str, Any] | None = None
+    device_template: dict[str, Any] | None = None
 
     raw_spec_dict: dict[str, Any] | None = None
+    original_spec_path: Path | None = None
     tmp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
     try:
         if isinstance(spec, ProjectSpec):
             raw_spec_dict = spec.to_dict()
-            tmp_dir_ctx = tempfile.TemporaryDirectory(prefix="itpeasy_spec_")
-            spec_path = Path(tmp_dir_ctx.name) / "spec.json"
-            spec_path.write_text(
-                json.dumps(raw_spec_dict, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
         elif isinstance(spec, dict):
-            raw_spec_dict = spec
+            raw_spec_dict = dict(spec)
+        else:
+            original_spec_path = Path(spec)
+            spec_path = original_spec_path
+            if original_spec_path.is_file():
+                raw_spec_dict = json.loads(original_spec_path.read_text(encoding="utf-8"))
+
+        if raw_spec_dict is not None:
+            model = str(raw_spec_dict.get("device_model") or "").strip()
+            device_template = resolve_device_template(model) if model else None
+            registered_device_type = (
+                int(device_template["device_type"])
+                if device_template is not None
+                and isinstance(device_template.get("device_type"), int)
+                and not isinstance(device_template.get("device_type"), bool)
+                else (resolve_device_type(model) if model else None)
+            )
+            device_report = validate_project_device(
+                raw_spec_dict,
+                resolved_device_type=registered_device_type,
+            )
+            if device_report["errors"]:
+                raise ValueError("; ".join(device_report["errors"]))
+            explicit_device_type = raw_spec_dict.get("device_type")
+            if (
+                explicit_device_type is not None
+                and registered_device_type is not None
+                and int(explicit_device_type) != int(registered_device_type)
+            ):
+                raise ValueError(
+                    f"device_type {explicit_device_type} conflicts with the registered "
+                    f"template for {model!r} (DeviceType {registered_device_type})."
+                )
+            if model and explicit_device_type is None and registered_device_type is not None:
+                raw_spec_dict["device_type"] = int(registered_device_type)
+                device_report["warnings"].append(
+                    f"device_type {registered_device_type} resolved from the registered "
+                    f"device template for {model}."
+                )
+            if model and raw_spec_dict.get("device_type") is None:
+                raise ValueError(
+                    f"DEVICE_MODEL_NOT_CALIBRATED: device_model {model!r} has no registered "
+                    "device template and no explicit device_type. Register a blank ITP project "
+                    "with itp_register_device_template(model=..., project_path=...), or pass the "
+                    "model's DeviceType integer explicitly."
+                )
+            if device_template is not None and src_path is None and not base_explicit:
+                base_path = Path(device_template["template_project"])
+                base_from_device_template = True
+                base_auto_discovered = False
+            elif device_template is not None and base_explicit:
+                device_report["warnings"].append(
+                    f"Registered template for {model} exists, but the explicit base_project wins; "
+                    "only DeviceType was written, not the template's other model-specific settings."
+                )
+            if src_path is not None and (
+                model or raw_spec_dict.get("device_type") is not None
+            ):
+                device_report["warnings"].append(
+                    "Source-mode rebuild keeps the source project's metadata byte-for-byte; "
+                    "device_model/device_type/is_rotate are not written."
+                )
+
             tmp_dir_ctx = tempfile.TemporaryDirectory(prefix="itpeasy_spec_")
             spec_path = Path(tmp_dir_ctx.name) / "spec.json"
             spec_path.write_text(
                 json.dumps(raw_spec_dict, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-        else:
-            spec_path = Path(spec)
-            if spec_path.is_file():
-                raw_spec_dict = json.loads(spec_path.read_text(encoding="utf-8"))
+            if original_spec_path is not None:
+                original_provenance = Path(str(original_spec_path) + ".provenance.json")
+                if original_provenance.is_file():
+                    shutil.copy2(
+                        original_provenance,
+                        Path(str(spec_path) + ".provenance.json"),
+                    )
+
+        if src_path is not None and str(project_name or "").strip():
+            raise ValueError(
+                "project_name is only supported for new-project rebuilds; "
+                "source mode preserves the source project identity."
+            )
+        requested_project_name = str(project_name or "").strip()
+        if not requested_project_name and src_path is None and raw_spec_dict is not None:
+            requested_project_name = str(raw_spec_dict.get("project_name") or "").strip()
+        output_name = _normalize_output_project_name(requested_project_name)
+
+        if src_path is None and base_path is None:
+            base_path = discover_default_base_project()
+            if base_path is not None:
+                base_auto_discovered = True
+            else:
+                raise ValueError(
+                    "base_project is required when source_project is omitted and no "
+                    "official InoTouchPad sample .hmiproj was found under <vendor_dir>/examples/."
+                )
+
+        guard_project = src_path if src_path is not None else base_path
+        hard_error: dict[str, Any] | None = None
+        warning: dict[str, Any] | None = None
+        if guard_project is not None:
+            hard_error, warning = check_itp_open(
+                guard_project,
+                output_dir=Path(out_dir),
+                acknowledge=bool(acknowledge_itp_open),
+            )
+            if hard_error is not None:
+                return hard_error
 
         capability_issues: list[dict[str, Any]] = []
         if raw_spec_dict is not None:
@@ -271,12 +403,41 @@ def rebuild_hmiproj_spec(
             allow_partial=bool(allow_partial),
             transaction_mode=transaction_mode,
             align_z_value=bool(align_z_value),
+            output_name=output_name,
             codec=codec,
         )
         payload = result.to_dict()
         payload["ok"] = bool(result.integrity_ok and result.still_encrypted)
         payload["success"] = payload["ok"]
         payload["base_project_auto_discovered"] = base_auto_discovered
+        payload["base_project_from_device_template"] = base_from_device_template
+        try:
+            out_project_path = Path(result.out_project)
+        except TypeError:
+            out_project_path = None
+        payload["project_name"] = (
+            out_project_path.stem if out_project_path is not None else requested_project_name
+        )
+        project_info: dict[str, Any] | None = None
+        if requested_project_name and out_project_path is not None:
+            project_info = _update_project_info_names(
+                out_project_path.parent, requested_project_name
+            )
+            if project_info.get("warning"):
+                payload.setdefault("warnings", []).append(project_info["warning"])
+        payload["project_info"] = project_info
+        if device_report is not None:
+            payload["device_request"] = device_report
+        if device_template is not None:
+            payload["device_template"] = {
+                "model": device_template.get("model"),
+                "device_type": device_template.get("device_type"),
+                "template_project": device_template.get("template_project"),
+            }
+        try:
+            payload["device"] = read_project_device(result.out_project, codec=codec)
+        except Exception as exc:  # noqa: BLE001 - readback must stay non-fatal
+            payload["device"] = {"ok": False, "error": str(exc)}
         if capability_issues:
             payload["capability_issues"] = capability_issues
         return attach_warning(payload, warning)
@@ -343,7 +504,7 @@ def patch_hmiproj(
     ops: list[dict[str, Any]],
     *,
     force: bool = False,
-    copy_project_dir: bool = False,
+    copy_project_dir: bool = True,
     acknowledge_itp_open: bool = False,
     codec: NativeSqliteCodec | None = None,
 ) -> dict[str, Any]:
@@ -381,7 +542,7 @@ def verify_hmiproj_simulator(
     output_dir: str | Path | None = None,
     screen_size: list[int] | tuple[int, int] | None = None,
     window_timeout_s: float = 30.0,
-    settle_seconds: float = 3.5,
+    settle_seconds: float = 2.0,
 ) -> dict[str, Any]:
     """Inspect compile artifacts, optionally auto-compile silently, and verify on hidden HMISimulator."""
     root = Path(project_dir)
@@ -390,7 +551,36 @@ def verify_hmiproj_simulator(
     artifacts = inspect_compile_artifacts(root)
     compile_info: dict[str, Any] | None = None
 
+    # 编译/模拟前先看 runtime.db 是否被其它进程占用；被占用时 ITP 会静默丢资源，
+    # 此时任何「ready/ok」都是假阳性，必须明确阻断。
+    lock = check_runtime_db_locks(root)
+    if lock.locked:
+        return {
+            "ok": False,
+            "status": "blocked",
+            "project_dir": str(root),
+            "artifacts": artifacts.to_dict(),
+            "error_code": RUNTIME_DB_LOCKED,
+            "error": lock.error,
+        }
+
     if auto_compile and (force_compile or not artifacts.complete):
+        missing_resources = inspect_project_resources(root)
+        if missing_resources and is_bare_project_output(root):
+            return {
+                "ok": False,
+                "status": "blocked",
+                "error_code": "PROJECT_RESOURCES_MISSING",
+                "project_dir": str(root),
+                "missing_resources": list(missing_resources),
+                "artifacts": artifacts.to_dict(),
+                "error": (
+                    "输出目录只有 .hmiproj 且缺工程资源（"
+                    + ", ".join(missing_resources)
+                    + "），InoTouchPad 无法完成编译；请用 copy_project_dir=true "
+                    "重新生成输出目录，或补齐缺失资源后重试。"
+                ),
+            }
         comp = compile_project_hidden(
             root,
             clean_existing=True,
@@ -407,6 +597,7 @@ def verify_hmiproj_simulator(
                 "artifacts": artifacts.to_dict(),
                 "compile": compile_info,
                 "diagnostic_screenshot": comp.diagnostic_screenshot,
+                "itp_open": compile_info.get("itp_open") if compile_info else None,
                 "error": comp.error,
             }
 

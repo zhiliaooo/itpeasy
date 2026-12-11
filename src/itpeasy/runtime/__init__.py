@@ -7,9 +7,14 @@ old paths.
 
 from .controller import BridgeController
 from .launcher import (
+    RUNTIME_DB_LOCKED,
     CompileArtifactsStatus,
+    RuntimeDbLockStatus,
+    check_runtime_db_locks,
     find_simulator_executable,
     inspect_compile_artifacts,
+    inspect_project_resources,
+    is_bare_project_output,
     launch_itp_non_elevated,
 )
 from .models import ApplyResult, HistoryEntry, ProjectApplyResult, UndoResult
@@ -43,6 +48,8 @@ __all__ = [
     "HistoryEntry",
     "HiddenDesktop",
     "ProjectApplyResult",
+    "RUNTIME_DB_LOCKED",
+    "RuntimeDbLockStatus",
     "SimulatorError",
     "SimulatorStep",
     "SimulatorStepResult",
@@ -50,6 +57,7 @@ __all__ = [
     "UndoResult",
     "audit_compiled_user_scripts",
     "capture_window_rgb",
+    "check_runtime_db_locks",
     "compile_project_hidden",
     "compute_frame_diff_ratio",
     "compute_viewport_offset",
@@ -57,6 +65,8 @@ __all__ = [
     "enum_desktop_windows",
     "find_simulator_executable",
     "inspect_compile_artifacts",
+    "inspect_project_resources",
+    "is_bare_project_output",
     "launch_itp_non_elevated",
     "post_click",
     "post_key",

@@ -50,13 +50,21 @@ def _load_spec_and_provenance(
 
 
 def _prepare_out_dir(
-    base_project: Path, out_dir: Path, *, force: bool
+    base_project: Path,
+    out_dir: Path,
+    *,
+    force: bool,
+    output_name: str | None = None,
 ) -> Path:
     """Copy the base project directory wholesale and return its .hmiproj path.
 
     The whole directory (``runtime.ini``, ``fonts/``, ``history/``, ...) is
     required for ITP to open the copy — copying just the ``.hmiproj`` file
     would produce a project ITP cannot load.
+
+    ``output_name`` optionally renames the copied ``.hmiproj`` file inside
+    ``out_dir`` (the directory itself is already the user's chosen project
+    folder, so inheriting the donor sample's file name is meaningless).
     """
 
     base_project = Path(base_project)
@@ -70,7 +78,12 @@ def _prepare_out_dir(
         raise HmiprojRebuildError(
             f"out_dir is not empty: {out_dir} (pass --force to overwrite)"
         )
-    out_project = out_dir / base_project.name
+    target_name = str(output_name or "").strip() or base_project.name
+    if Path(target_name).name != target_name or not target_name.lower().endswith(".hmiproj"):
+        raise HmiprojRebuildError(
+            f"output_name must be a plain *.hmiproj file name: {target_name!r}"
+        )
+    out_project = out_dir / target_name
     # Writes must never land in the protected project/vendor directories; the
     # source file itself is never a legal target either.
     ensure_write_target_allowed(src=base_project, out=out_project, force=True)
@@ -78,6 +91,15 @@ def _prepare_out_dir(
         shutil.copytree(base_dir, out_dir, dirs_exist_ok=True)
     else:
         shutil.copytree(base_dir, out_dir)
+    copied_base = out_dir / base_project.name
+    if target_name != base_project.name:
+        if not copied_base.is_file():
+            raise HmiprojRebuildError(
+                f"copied base project is missing: {copied_base}"
+            )
+        if out_project.exists():
+            out_project.unlink()
+        copied_base.rename(out_project)
     return out_project
 
 

@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 from typing import Any
@@ -678,6 +679,60 @@ _DISABLED_EXE_KEYS: set[tuple[str, str]] = set()
 _WORKER_POOL_LOCK = threading.Lock()
 _WORKER_POOL: dict[tuple[str, str], _PersistentBridgeWorker] = {}
 
+#: Human-readable transport tiers, ordered from fastest to slowest.  Measured
+#: on a 6.4 MiB project: Tier 0 ~0.6 ms, Tier 1 ~69 ms, Tier 2 ~1.2 s per query.
+BRIDGE_TIER_LABELS: dict[str, str] = {
+    "tier0_worker": "Tier 0: persistent 32-bit worker",
+    "tier1_exe": "Tier 1: one-shot cached 32-bit EXE",
+    "tier2_powershell": "Tier 2: PowerShell + cached DLL",
+    "tier3_powershell": "Tier 3: in-memory PowerShell fallback",
+}
+_DEGRADED_TIERS = frozenset({"tier1_exe", "tier2_powershell", "tier3_powershell"})
+_TRANSPORT_LOCK = threading.Lock()
+_LAST_TIER: str | None = None
+_TIER_COUNTS: dict[str, int] = {}
+_LAST_WARNED_TIER: str | None = None
+
+
+def _record_bridge_tier(tier: str) -> None:
+    """Record the transport tier used for the latest request.
+
+    Degraded tiers emit a one-time stderr warning (per tier transition) so a
+    field MCP log shows the 100x/1900x slowdown instead of silently waiting.
+    """
+
+    global _LAST_TIER, _LAST_WARNED_TIER
+    with _TRANSPORT_LOCK:
+        _LAST_TIER = tier
+        _TIER_COUNTS[tier] = _TIER_COUNTS.get(tier, 0) + 1
+        should_warn = tier in _DEGRADED_TIERS and tier != _LAST_WARNED_TIER
+        if should_warn:
+            _LAST_WARNED_TIER = tier
+    if should_warn:
+        label = BRIDGE_TIER_LABELS.get(tier, tier)
+        sys.stderr.write(
+            "[itpeasy-bridge] WARNING: native SQLite transport degraded to "
+            f"{label} ({tier}); each query is ~100-1900x slower than Tier 0. "
+            "Check the cached bridge EXE / AppLocker and do not pass "
+            "use_worker=False.\n"
+        )
+        sys.stderr.flush()
+
+
+def get_bridge_transport_status() -> dict[str, Any]:
+    """Return the last transport tier and per-tier request counts for this process."""
+
+    with _TRANSPORT_LOCK:
+        last_tier = _LAST_TIER
+        counts = dict(_TIER_COUNTS)
+    return {
+        "last_tier": last_tier,
+        "last_tier_label": BRIDGE_TIER_LABELS.get(last_tier or "", None),
+        "tier_counts": dict(sorted(counts.items())),
+        "degraded": bool(last_tier in _DEGRADED_TIERS),
+        "tier_labels": dict(BRIDGE_TIER_LABELS),
+    }
+
 
 class _PersistentBridgeWorker:
     """Long-lived 32-bit x86 ``--worker`` process communicating via JSONL stdio."""
@@ -1020,7 +1075,11 @@ def run_native_bridge(
     """
     resolved_cache = resolve_cache_dir(cache_dir)
     cache_key = (os.path.normcase(os.path.normpath(str(resolved_cache))), exe_csharp_hash())
-    worker_enabled = (cache_dir is None) if use_worker is None else bool(use_worker)
+    # Tier 0 stays enabled for an explicit ``cache_dir``; only an explicit
+    # ``use_worker=False`` (or ``prefer_exe=False``) opts out.  Passing the
+    # default cache path used to disable the persistent worker silently and
+    # turn every query from ~0.6 ms into ~69 ms/1.2 s.
+    worker_enabled = True if use_worker is None else bool(use_worker)
 
     # Tier 0: long-lived 32-bit x86 stdio worker (zero CreateProcess / temp dir).
     if prefer_exe and worker_enabled and cache_key not in _DISABLED_EXE_KEYS:
@@ -1033,11 +1092,13 @@ def run_native_bridge(
             worker = _get_worker(exe_path, str(request.get("vendor_dir") or ""))
             ok, parsed = worker.send(request, timeout_s=timeout_s)
             if ok and parsed is not None:
+                _record_bridge_tier("tier0_worker")
                 return parsed
             # Worker exited unexpectedly (e.g. crashed or stale handle): retry once
             # with a fresh worker before falling back to one-shot EXE / PowerShell.
             ok_retry, parsed_retry = worker.send(request, timeout_s=timeout_s)
             if ok_retry and parsed_retry is not None:
+                _record_bridge_tier("tier0_worker")
                 return parsed_retry
 
     with tempfile.TemporaryDirectory(prefix="itpeasy_hmiproj_") as tmp:
@@ -1058,6 +1119,7 @@ def run_native_bridge(
                     exe_path, request_path, response_path, timeout_s=timeout_s
                 )
                 if ok and parsed is not None:
+                    _record_bridge_tier("tier1_exe")
                     return parsed
 
                 # If a previously cached binary failed (e.g. truncated/corrupt),
@@ -1076,6 +1138,7 @@ def run_native_bridge(
                             rebuilt_path, request_path, response_path, timeout_s=timeout_s
                         )
                         if ok2 and parsed2 is not None:
+                            _record_bridge_tier("tier1_exe")
                             return parsed2
 
                 # Persistent execution failure (e.g. AppLocker) -> fall back to Tier 2.
@@ -1099,26 +1162,39 @@ def run_native_bridge(
                 f"native sqlite bridge produced no response (exit {completed.returncode}): {stderr[:800]}"
             )
         try:
-            return json.loads(response_path.read_text(encoding="utf-8"))
+            response = json.loads(response_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError(f"native sqlite bridge returned invalid JSON: {exc}") from exc
+        try:
+            dll_cached = cached_dll_path(resolved_cache).is_file()
+        except OSError:
+            dll_cached = False
+        _record_bridge_tier("tier2_powershell" if dll_cached else "tier3_powershell")
+        return response
 
 
 def reset_bridge_cache_state() -> None:
-    """Clear in-process Tier-1 disable flags and shut down pooled workers."""
+    """Clear in-process Tier-1 disable flags, worker pool, and tier counters."""
+    global _LAST_TIER, _LAST_WARNED_TIER
     shutdown_bridge_workers()
     _DISABLED_EXE_KEYS.clear()
+    with _TRANSPORT_LOCK:
+        _LAST_TIER = None
+        _LAST_WARNED_TIER = None
+        _TIER_COUNTS.clear()
 
 
 __all__ = [
     "_BRIDGE_EXE_CSHARP",
     "_CSHARP_CORE_SOURCE",
     "_POWERSHELL_SCRIPT",
+    "BRIDGE_TIER_LABELS",
     "cached_dll_path",
     "cached_exe_path",
     "core_csharp_hash",
     "ensure_cached_exe",
     "exe_csharp_hash",
+    "get_bridge_transport_status",
     "reset_bridge_cache_state",
     "resolve_cache_dir",
     "resolve_csc32",

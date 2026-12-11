@@ -30,7 +30,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from itpeasy.config import get_config_value, resolve_setting
 from itpeasy.paths import get_config_path
@@ -539,6 +539,27 @@ class NativeSqliteCodec:
             continue_on_error=False,
         )
         return self._rows(response, 0)
+
+    def query_many(
+        self, path: Path, statements: Sequence[str]
+    ) -> list[list[list[str | None]]]:
+        """Run multiple read-only statements in one native-bridge request.
+
+        Results are returned in statement order.  A failing statement aborts the
+        request and raises :class:`HmiprojCodecError`, exactly like
+        :meth:`query`; batching therefore does not weaken error reporting.
+        """
+
+        sql = [str(statement) for statement in statements]
+        if not sql:
+            return []
+        response = self._checked(
+            db_path=Path(path),
+            read_only=True,
+            statements=sql,
+            continue_on_error=False,
+        )
+        return [self._rows(response, index) for index in range(len(sql))]
 
     def read_info(self, path: Path) -> HmiprojInfo:
         """Read the project summary without modifying the file."""

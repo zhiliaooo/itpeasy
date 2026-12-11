@@ -52,6 +52,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
 
         path = Path(path)
         project = HmiprojProject(codec=self.codec, path=path, qt_major=self.qt_major)
+        row_names = project.screen_row_names()
         issues: list[ExportIssue] = []
         skipped_screens: list[dict[str, Any]] = []
         skipped_widgets: list[dict[str, Any]] = []
@@ -135,6 +136,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
                 issues=issues,
                 widgets_by_row=widgets_by_row,
                 provenance_entry=provenance_entry,
+                row_names=row_names,
             )
             group.append(screen_obj)
             screens_by_id[record.screen_list_id] = screen_obj
@@ -166,6 +168,10 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
             "screen_in_screens": [s.to_dict() for s in screen_in_screens],
             "keyboards": [s.to_dict() for s in keyboards],
         }
+        if meta.get("device_type") is not None:
+            spec["device_type"] = meta["device_type"]
+        if meta.get("is_rotate") is not None:
+            spec["is_rotate"] = bool(meta["is_rotate"])
         provenance = self._build_provenance(path, "project", provenance_screens)
         return ExportResult(
             source=path,
@@ -187,6 +193,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
 
         path = Path(path)
         project = HmiprojProject(codec=self.codec, path=path, qt_major=self.qt_major)
+        row_names = project.screen_row_names()
         issues: list[ExportIssue] = []
         skipped_widgets: list[dict[str, Any]] = []
         unmapped_events: list[dict[str, Any]] = []
@@ -228,6 +235,7 @@ class HmiprojExporter(_ReaderMixin, _ProjectorMixin):
             issues=issues,
             widgets_by_row=widgets_by_row,
             provenance_entry=provenance_entry,
+            row_names=row_names,
         )
         self._attach_events(
             path,

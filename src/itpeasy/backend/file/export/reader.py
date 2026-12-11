@@ -65,6 +65,19 @@ class _ReaderMixin:
                     pass
             elif prop.key == "Name" and isinstance(prop.value, str):
                 meta["project_name"] = prop.value
+            elif prop.key == "DeviceType":
+                try:
+                    meta["device_type"] = int(prop.value)
+                except (TypeError, ValueError):
+                    pass
+            elif prop.key == "IsRotate":
+                if isinstance(prop.value, bool):
+                    meta["is_rotate"] = prop.value
+                else:
+                    try:
+                        meta["is_rotate"] = bool(int(prop.value))
+                    except (TypeError, ValueError):
+                        pass
         return meta
 
     def _screen_canvas(
@@ -79,11 +92,26 @@ class _ReaderMixin:
                 return {"width": float(scene[2]), "height": float(scene[3])}
         return dict(project_canvas)
 
+    @staticmethod
+    def _screen_row_name(
+        project: Any | None, row_id: int, row_names: dict[int, str] | None = None
+    ) -> str:
+        """Return one widget row's ``Screen.Name`` (empty when absent)."""
+
+        if row_names is not None:
+            return row_names.get(row_id) or ""
+        if project is not None:
+            reader = getattr(project, "screen_row_name", None)
+            if reader is not None:
+                return reader(row_id) or ""
+        return ""
+
     def _widget_label(
         self,
         props: list[WidgetProperty],
         row_id: int,
         project: Any | None = None,
+        row_names: dict[int, str] | None = None,
     ) -> str:
         """Return the exported widget name.
 
@@ -91,14 +119,16 @@ class _ReaderMixin:
         a widget by its database ``Screen.Name``, so that column wins over the
         compiler preamble's ``objectName``; ``row_<id>`` is the last resort for
         synthetic rows that carry neither.
+
+        ``row_names`` is the preloaded ``Screen.Id -> Name`` map used by
+        project-wide export.  When supplied it replaces the per-row
+        ``screen_row_name`` query; when omitted (single-screen/test paths) the
+        original per-row reader keeps the same semantics.
         """
 
-        if project is not None:
-            reader = getattr(project, "screen_row_name", None)
-            if reader is not None:
-                row_name = reader(row_id)
-                if isinstance(row_name, str) and row_name:
-                    return row_name
+        row_name = self._screen_row_name(project, row_id, row_names)
+        if row_name:
+            return row_name
         object_name = next(
             (p.value for p in props if p.key == "objectName" and isinstance(p.value, str)),
             None,

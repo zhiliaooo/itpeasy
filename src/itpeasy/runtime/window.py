@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
+import re
 import sys
 import time
 from pathlib import Path
@@ -236,6 +237,71 @@ def find_project_windows(project_path: str | Path) -> list[WindowInfo]:
             matches.append(win)
         elif name and name in title:
             matches.append(win)
+    return matches
+
+
+_TITLE_PROJECT_PATH_RE = re.compile(
+    r"(?P<path>[A-Za-z]:[\\/][^<>|\r\n]*?\.hmiproj)(?=$|[\s)\-])",
+    re.IGNORECASE,
+)
+
+
+def _project_paths_in_title(title: str) -> list[str]:
+    """Extract absolute ``.hmiproj`` paths from an InoTouchPad window title."""
+    return [match.group("path") for match in _TITLE_PROJECT_PATH_RE.finditer(title)]
+
+
+def find_exact_project_windows(project_path: str | Path) -> list[WindowInfo]:
+    """Return windows that have the *same project file* open, not the same name.
+
+    Unlike :func:`find_project_windows`, this never falls back to the file
+    name: ``D:/copy/HMI.hmiproj`` and ``D:/site/HMI.hmiproj`` are different
+    projects and must be allowed to run in parallel.  Comparison uses the
+    normalized absolute path, with ``Path.samefile`` when both paths exist so
+    case, slash style, 8.3 short names and symlinks are handled.
+    """
+    if sys.platform != "win32":
+        return []
+
+    target = Path(str(project_path))
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+    normalized = str(resolved).replace("\\", "/").casefold()
+    if not normalized:
+        return []
+    exact_tail = re.compile(
+        re.escape(normalized) + r"(?=$|[\s)\-])",
+        re.IGNORECASE,
+    )
+
+    matches: list[WindowInfo] = []
+    itp_pids = {int(proc.pid) for proc in detect_running_itp_processes()}
+    for win in find_itp_windows():
+        # ``find_itp_windows`` also matches non-ITP windows by title keyword;
+        # only a real InoTouchPad process may block a hidden compile.
+        if int(win.pid) not in itp_pids:
+            continue
+        title = win.title.replace("\\", "/")
+        if exact_tail.search(title):
+            matches.append(win)
+            continue
+        for raw in _project_paths_in_title(win.title):
+            candidate = Path(raw)
+            same = False
+            try:
+                if candidate.exists() and resolved.exists():
+                    same = candidate.samefile(resolved)
+            except OSError:
+                same = False
+            if not same:
+                same = (
+                    str(candidate).replace("\\", "/").casefold() == normalized
+                )
+            if same:
+                matches.append(win)
+                break
     return matches
 
 

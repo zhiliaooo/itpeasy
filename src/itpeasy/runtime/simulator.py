@@ -31,7 +31,11 @@ from typing import Any, Callable, Sequence
 import uuid
 import zlib
 
+from itpeasy.runtime.window import find_exact_project_windows
+
 from .launcher import (
+    CompileArtifactsStatus,
+    check_runtime_db_locks,
     find_itp_executable,
     find_simulator_executable,
     inspect_compile_artifacts,
@@ -802,6 +806,7 @@ class SimulatorVerifyResult:
     steps: tuple[SimulatorStepResult, ...]
     reacted_count: int
     error: str | None = None
+    error_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -812,6 +817,7 @@ class SimulatorVerifyResult:
             "steps": [step.to_dict() for step in self.steps],
             "reacted_count": self.reacted_count,
             "error": self.error,
+            "error_code": self.error_code,
         }
 
 
@@ -1053,6 +1059,20 @@ def _wait_for_window(
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
+def _artifact_incomplete_message(artifacts: CompileArtifactsStatus) -> str:
+    """把结构缺失与资源缺失合成一条可操作的中文诊断。"""
+    parts = [f"compile artifacts incomplete ({artifacts.stage})"]
+    if artifacts.missing:
+        parts.append("missing: " + ", ".join(artifacts.missing))
+    if artifacts.resource_missing:
+        parts.append(
+            "resources not packed in runtime.bin: " + ", ".join(artifacts.resource_missing)
+        )
+    if artifacts.runtime_bin_parse_error:
+        parts.append("runtime.bin parse: " + artifacts.runtime_bin_parse_error)
+    return "; ".join(parts)
+
+
 def run_simulator_verification(
     project_dir: str | Path,
     *,
@@ -1062,8 +1082,8 @@ def run_simulator_verification(
     screen_size: tuple[int, int] | None = None,
     explicit_offset: tuple[int, int] | None = None,
     window_timeout_s: float = 30.0,
-    window_poll_interval_s: float = 0.4,
-    settle_seconds: float = 3.5,
+    window_poll_interval_s: float = 0.2,
+    settle_seconds: float = 2.0,
     desktop_factory: Callable[[], Any] | None = None,
     process_launcher: Callable[[Path, Sequence[str], str | None], Any] | None = None,
     window_finder: Callable[[Any, int], int] | None = None,
@@ -1083,8 +1103,9 @@ def run_simulator_verification(
     """
     root = Path(project_dir).expanduser()
     artifacts = inspect_compile_artifacts(root)
+    lock = check_runtime_db_locks(root)
 
-    def _blocked(error: str) -> SimulatorVerifyResult:
+    def _blocked(error: str, error_code: str | None = None) -> SimulatorVerifyResult:
         return SimulatorVerifyResult(
             status="blocked",
             project_dir=str(root),
@@ -1093,14 +1114,16 @@ def run_simulator_verification(
             steps=(),
             reacted_count=0,
             error=error,
+            error_code=error_code,
         )
+
+    # runtime.db 被占用时禁止启动模拟器：ITP 打包会静默丢资源，截图不可信。
+    if lock.locked:
+        return _blocked(lock.error or "runtime.db is locked by another process", lock.error_code)
 
     # Honesty gate: never launch the simulator on a half-written compile.
     if not artifacts.complete:
-        missing = ", ".join(artifacts.missing) or "unknown"
-        return _blocked(
-            f"compile artifacts incomplete ({artifacts.stage}); missing: {missing}"
-        )
+        return _blocked(_artifact_incomplete_message(artifacts))
 
     try:
         normalised_steps = _normalise_steps(steps or ())
@@ -1441,6 +1464,8 @@ class CompileVerifyResult:
     diagnostic_screenshot: str | None = None
     script_audit: dict[str, Any] | None = None
     error: str | None = None
+    error_code: str | None = None
+    itp_open: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1453,6 +1478,8 @@ class CompileVerifyResult:
             "diagnostic_screenshot": self.diagnostic_screenshot,
             "script_audit": dict(self.script_audit) if self.script_audit is not None else None,
             "error": self.error,
+            "error_code": self.error_code,
+            "itp_open": dict(self.itp_open) if self.itp_open is not None else None,
         }
 
 
@@ -1529,9 +1556,10 @@ def compile_project_hidden(
     clean_existing: bool = True,
     window_timeout_s: float = 45.0,
     compile_timeout_s: float = 90.0,
-    stable_seconds: float = 1.6,
+    stable_seconds: float = 0.8,
     stale_script_check_seconds: float = 12.0,
-    poll_interval_s: float = 0.5,
+    partial_output_stale_seconds: float = 20.0,
+    poll_interval_s: float = 0.25,
     diagnostic_dir: str | Path | None = None,
     desktop_factory: Callable[[], Any] | None = None,
     process_launcher: Callable[[Path, Sequence[str], str | None], Any] | None = None,
@@ -1542,6 +1570,8 @@ def compile_project_hidden(
     click_sender: Callable[[int, int, int], bool] | None = None,
     window_capturer: Callable[[int], tuple[int, int, bytes]] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
+    project_window_finder: Callable[[str | Path], Sequence[Any]] | None = None,
 ) -> CompileVerifyResult:
     """Compile an ``.hmiproj`` silently via ``InoTouchPad.exe`` on a hidden desktop.
 
@@ -1550,6 +1580,18 @@ def compile_project_hidden(
     confirmation modal when present, sends ``VK_F5`` via ``PostMessageW``, and
     waits until ``obj/*.sr``, ``obj/runtime.db``, ``runtime.ini``,
     ``runtime.db`` and ``runtime.bin`` are all non-empty and stable.
+
+    A compile that reaches ``partial-output`` and then stops writing artifacts
+    for ``partial_output_stale_seconds`` aborts early with a diagnostic instead
+    of burning the full ``compile_timeout_s``.  The timer is reset by every
+    artifact change, so slower machines that keep producing ``.sr`` files are
+    not misclassified as failed.
+
+    Refuses to launch when the **same project file** is already open in an
+    ``InoTouchPad.exe`` window (InoTouchPad is single-instance per project
+    file; different project files may run in parallel): the result is
+    ``blocked`` with an ``itp_open`` recommendation pointing at
+    ``itp_close_itp``.
     """
     raw_target = Path(project_dir)
     hmiproj = _discover_single_hmiproj(raw_target)
@@ -1561,6 +1603,19 @@ def compile_project_hidden(
             project_dir=str(root),
             artifacts=inspect_compile_artifacts(root).to_dict(),
             error=f"expected exactly one .hmiproj file in {root}",
+        )
+
+    # 清理/编译前先确认 runtime.db 未被占用：否则 ITP 会静默跳过资源打包，
+    # 产出的 runtime.bin 只剩 .sr，模拟器文字全空。
+    lock = check_runtime_db_locks(root)
+    if lock.locked:
+        return CompileVerifyResult(
+            status="blocked",
+            project_path=str(hmiproj),
+            project_dir=str(root),
+            artifacts=inspect_compile_artifacts(root).to_dict(),
+            error=lock.error,
+            error_code=lock.error_code,
         )
 
     exe = Path(editor_exe) if editor_exe is not None else find_itp_executable()
@@ -1586,6 +1641,52 @@ def compile_project_hidden(
     except ValueError:
         pass
 
+    # InoTouchPad is single-instance *per project file*: the same .hmiproj
+    # cannot be opened twice, but a different project may run in parallel.
+    # Only block when the exact target file is already open; otherwise the
+    # hidden compile would wait out ``compile_timeout_s`` or disturb that
+    # project.  Never kill processes: hand save+close back to the caller.
+    window_matcher = project_window_finder or find_exact_project_windows
+    same_project_windows = list(window_matcher(hmiproj) or [])
+    if same_project_windows:
+        detected = [
+            {
+                "pid": int(getattr(win, "pid", 0) or 0),
+                "name": "InoTouchPad.exe",
+                "title": getattr(win, "title", None),
+                "hwnd": getattr(win, "hwnd", None),
+            }
+            for win in same_project_windows
+        ]
+        pids = ", ".join(str(item["pid"]) for item in detected if item["pid"])
+        recommendation = {
+            "action": "save_and_close_itp",
+            "tool": "itp_close_itp",
+            "arguments": {
+                "project_path": str(hmiproj),
+                "save": True,
+                "close": True,
+            },
+            "note": (
+                "由 itpeasy 自动保存并关闭已打开同一工程文件的 InoTouchPad，"
+                "然后重试隐藏编译；本工具不会结束未获授权的进程。"
+            ),
+        }
+        return CompileVerifyResult(
+            status="blocked",
+            project_path=str(hmiproj),
+            project_dir=str(root),
+            artifacts=inspect_compile_artifacts(root).to_dict(),
+            error=(
+                "检测到同一工程文件已在 InoTouchPad 中打开"
+                f"（PID {pids or 'unknown'}）：{hmiproj}。InoTouchPad 对同一工程文件"
+                "单实例，隐藏编译不能同时打开同一文件；请先调用 itp_close_itp"
+                "（save=true, close=true）保存并关闭后再重试；不同工程文件可并行，"
+                "本工具不会结束未授权的进程。"
+            ),
+            itp_open={"detected": detected, "recommendation": recommendation},
+        )
+
     if clean_existing:
         _clean_compile_outputs(root)
 
@@ -1596,8 +1697,9 @@ def compile_project_hidden(
     send_click = click_sender or post_click
     capturer = window_capturer or capture_window_rgb
     sleep = sleep_fn or time.sleep
+    clock = monotonic_fn or time.monotonic
 
-    started = time.monotonic()
+    started = clock()
     dismissed_dialogs = 0
     diag_shot: str | None = None
     target_name = hmiproj.name.casefold()
@@ -1611,8 +1713,8 @@ def compile_project_hidden(
 
             editor_hwnd = 0
             dismissed_hwnds: set[int] = set()
-            win_deadline = time.monotonic() + max(1.0, float(window_timeout_s))
-            while time.monotonic() < win_deadline:
+            win_deadline = clock() + max(1.0, float(window_timeout_s))
+            while clock() < win_deadline:
                 pid_wins = enumerator(desktop, int(process.pid))
                 for hwnd, title, enabled, _rect in pid_wins:
                     if target_name in (title or "").casefold() and enabled:
@@ -1644,7 +1746,7 @@ def compile_project_hidden(
                     project_path=str(hmiproj),
                     project_dir=str(root),
                     artifacts=inspect_compile_artifacts(root).to_dict(),
-                    elapsed_s=time.monotonic() - started,
+                    elapsed_s=clock() - started,
                     dismissed_dialogs=dismissed_dialogs,
                     error=(
                         f"InoTouchPad editor window for {hmiproj.name!r} did not become ready "
@@ -1652,27 +1754,27 @@ def compile_project_hidden(
                     ),
                 )
 
-            sleep(min(1.5, max(0.0, float(poll_interval_s) * 3.0)))
+            sleep(min(0.5, max(0.0, float(poll_interval_s) * 3.0)))
             if not send_key(editor_hwnd, VK_F5):
                 return CompileVerifyResult(
                     status="failed",
                     project_path=str(hmiproj),
                     project_dir=str(root),
                     artifacts=inspect_compile_artifacts(root).to_dict(),
-                    elapsed_s=time.monotonic() - started,
+                    elapsed_s=clock() - started,
                     dismissed_dialogs=dismissed_dialogs,
                     error="failed to send F5 compile shortcut to hidden InoTouchPad window",
                 )
 
-            comp_deadline = time.monotonic() + max(2.0, float(compile_timeout_s))
+            comp_deadline = clock() + max(2.0, float(compile_timeout_s))
             last_snap: tuple[tuple[str, int, int], ...] | None = None
             stable_since: float | None = None
-            changed_at = time.monotonic()
+            changed_at = clock()
             checked_script_key: tuple[int, int] | None = None
-            while time.monotonic() < comp_deadline:
+            while clock() < comp_deadline:
                 status = inspect_compile_artifacts(root)
                 snap = _compile_artifact_snapshot(root)
-                now = time.monotonic()
+                now = clock()
                 if snap != last_snap:
                     last_snap = snap
                     changed_at = now
@@ -1708,7 +1810,7 @@ def compile_project_hidden(
                         )
                 elif (
                     stale_script_check_seconds > 0
-                    and status.stage == "compiled-objects-only"
+                    and status.stage in {"compiled-objects-only", "resource-pack-incomplete"}
                     and now - changed_at >= float(stale_script_check_seconds)
                 ):
                     us_path = root / "obj" / "images" / "UserScripts.js"
@@ -1735,6 +1837,41 @@ def compile_project_hidden(
                                     + script_audit.issue_summary()
                                 ),
                             )
+                elif (
+                    partial_output_stale_seconds > 0
+                    and status.stage == "partial-output"
+                    and now - changed_at >= float(partial_output_stale_seconds)
+                ):
+                    # The vendor wrote some objects but then stopped before the
+                    # runtime bundle.  A complete compile keeps changing the
+                    # artifact snapshot; this quiet window means it is stuck
+                    # (typically a .hmiproj-only output directory, a competing
+                    # ITP instance, or an unanswered save dialog).
+                    if diagnostic_dir is not None:
+                        try:
+                            w, h, rgb = capturer(editor_hwnd)
+                            if w > 10 and h > 10:
+                                diag_path = Path(diagnostic_dir) / "compile_diagnostic.png"
+                                diag_shot = str(save_rgb_png(diag_path, w, h, rgb))
+                        except Exception:
+                            diag_shot = None
+                    return CompileVerifyResult(
+                        status="failed",
+                        project_path=str(hmiproj),
+                        project_dir=str(root),
+                        artifacts=status.to_dict(),
+                        elapsed_s=now - started,
+                        dismissed_dialogs=dismissed_dialogs,
+                        diagnostic_screenshot=diag_shot,
+                        error=(
+                            f"compile fast-failed after {now - changed_at:.1f}s quiet "
+                            f"(stage={status.stage}): no artifact changed before the "
+                            f"runtime bundle was complete (missing={list(status.missing)}); "
+                            "check that the project directory has fonts/images/plugins/logo.* "
+                            "and that InoTouchPad is not blocked by another instance or a "
+                            "save dialog"
+                        ),
+                    )
                 sleep(max(0.05, float(poll_interval_s)))
 
             # Timed out without complete runtime bundle -> grab diagnostic screenshot of editor.
@@ -1754,6 +1891,12 @@ def compile_project_hidden(
                 f"{compile_timeout_s:g}s (stage={final_status.stage}, "
                 f"missing={list(final_status.missing)})"
             )
+            if final_status.resource_missing:
+                err_detail += "; resources not packed in runtime.bin: " + ", ".join(
+                    final_status.resource_missing
+                )
+            if final_status.runtime_bin_parse_error:
+                err_detail += "; runtime.bin parse: " + final_status.runtime_bin_parse_error
             if not final_audit.ok:
                 err_detail += "; UserScripts.js defects: " + final_audit.issue_summary()
             return CompileVerifyResult(
@@ -1761,7 +1904,7 @@ def compile_project_hidden(
                 project_path=str(hmiproj),
                 project_dir=str(root),
                 artifacts=final_status.to_dict(),
-                elapsed_s=time.monotonic() - started,
+                elapsed_s=clock() - started,
                 dismissed_dialogs=dismissed_dialogs,
                 diagnostic_screenshot=diag_shot,
                 script_audit=final_audit.to_dict(),
@@ -1777,7 +1920,7 @@ def compile_project_hidden(
         project_path=str(hmiproj),
         project_dir=str(root),
         artifacts=inspect_compile_artifacts(root).to_dict(),
-        elapsed_s=time.monotonic() - started,
+        elapsed_s=clock() - started,
         dismissed_dialogs=dismissed_dialogs,
         diagnostic_screenshot=diag_shot,
         error=err_msg,

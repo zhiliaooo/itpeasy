@@ -15,7 +15,12 @@ description: Design, inspect, validate, and build industrial HMI screens and mul
    - 检查 `itp.profile.status`：
      - `exact` / `family_fallback`：可继续；严格只使用支持目录中的控件，涉及原生高级控件或 `extra` 属性前**必须先调 `itp_widget_schema`** 核对合法属性名与枚举值，严禁猜测属性名。
      - `unsupported`：**严禁硬写剪贴板或工程文件**。引导用户在 ITP 中复制 1 个控件，再调用 `itp_probe_clipboard_version` 生成兼容性报告。
-2. **严格遵守双轨路由与自动降级规则**（由 `itp_plan_backend` 确定性判定）：
+2. **新建工程必须先确认触摸屏型号**（不能只凭分辨率推断）：
+   - 调用 `itp_list_device_models(series=..., resolution=...)` 读取本机厂商 `deviceType.xml` 的 57 个型号与分辨率；同分辨率通常对应多个型号。
+   - `.hmiproj` 只存 `DeviceType` 整数，**不同型号即使分辨率相同也会写入不同 `DeviceType`**（已实测：`IT7150E(1024×768)=10`、`AP70X(1024×768)=13`）。
+   - 新建时优先传 `device_model`：若该型号已通过 `itp_register_device_template(model=..., project_path=<ITP 手工创建的空白工程>)` 注册，引擎会自动用该型号模板作为底座并保留其 `DeviceType`；未注册时必须显式传 `device_type`，否则返回 `DEVICE_MODEL_NOT_CALIBRATED`。
+   - `is_rotate=true` 表示竖屏；`canvas` 必须与该型号的横向或旋转分辨率一致。`itp_hmiproj_info` 会回读 `device_type` / `screen_size` / `is_rotate` / 候选型号。
+3. **严格遵守双轨路由与自动降级规则**（由 `itp_plan_backend` 确定性判定）：
 
 | 场景 | 默认轨道 | 说明与硬边界 |
 | --- | --- | --- |
@@ -25,18 +30,32 @@ description: Design, inspect, validate, and build industrial HMI screens and mul
 
 ---
 
+## 性能工作流（必须遵守）
+
+> 实测基线（6.4 MiB / 131 画面的现场工程）：30 次逐控件 `patch` 共 57.5 s，而一次 30 ops 仅 1.59 s（约 36×）；逐控件 `verify` 每次约 15.5 s；全工程 `rebuild`（125 画面）仅 1.775 s。性能靠**批处理**，不是靠单次调用常数优化。
+
+1. **一个画面/一批控件只发一次写调用**：同一画面或同一批控件必须合并为一次 `itp_hmiproj_patch(ops=[...])`，或一次 `itp_apply_screen`。严禁按控件拆成多次工具调用；`ops` 按视觉 Z 轴顺序排列。失败时整批不生效（当前语义已如此），不要用逐条重试来试探。
+2. **改完整批再 `verify` 一次**：禁止每改一处就调用 `itp_hmiproj_verify`；一批修改完成后只 verify 一次。只有需要视觉验收时才传 `run_simulator=true`，仅检查产物时传 `run_simulator=false`。
+3. **整页/整工程重建优先 `itp_hmiproj_rebuild`**：需要整页或大量画面重建时用一次 `rebuild`，不要用 N 次 `patch` 拼出来。注意语义差异：rebuild 会清除/重建未列出的画面并改变 id，`allow_partial=true` 不得随手打开。
+4. **大工程导出写文件而非内联**：`itp_hmiproj_export` 必须传 `out_spec_path` 且 `include_spec=false`；迭代期按 `screen_id` 只导出目标画面，并传 `include_engineering_data=false`，避免单次返回约 7.4 MB JSON。
+5. **`copy_project_dir` 默认已是 true**：正常 `patch` 不要再显式传 `copy_project_dir=true`；也不要为了“更快”传 false——裸输出目录会让后续 `verify(auto_compile=true)` 等满 90 s 超时失败（实测 95.8 s）。
+6. **先读现状，再一次生成完整 `ops`**：调用 `patch` 前先用 `itp_hmiproj_info` / `itp_hmiproj_export(screen_id=...)` 读取目标画面现状，在本地一次性生成完整 `ops` 列表并核对控件名/属性，再发起唯一一次写调用；禁止“改一个→看结果→再改一个”的逐次往返。
+
+---
+
 ## 路径 A：离线 `.hmiproj` 工程读写工作流（优先用于改工程/批量多页）
 
 前提：`itp_doctor` 返回 `file_backend.ready == true`（若提示缺少 `sqlite3.dll`，按返回的 `recommendations` 引导用户确认 ITP 安装目录或降级走剪贴板轨）。
 
 1. **只读摸底**：调用 `itp_hmiproj_info(project_path)` 查看工程元信息与全部 5 类画面清单（`normal` / `template` / `popup` / `screen_in_screen` / `keyboard`）。
-2. **小范围局部修改（优先使用，零破坏）**：如果只是修改已有工程里的少数控件文本/位置、画面名/背景色、PLC 连接 IP、变量名称/地址/初始值、或控件变量/跳页绑定，**优先调用 `itp_hmiproj_patch(project_path, out_path, ops=[...])`**；未命中的表与控件 100% 逐字节零改动，并自带修改前后 SHA-256 审计。
+2. **小范围局部修改（优先使用，零破坏）**：如果只是修改已有工程里的少数控件文本/位置、画面名/背景色、PLC 连接 IP、变量名称/地址/初始值、或控件变量/跳页绑定，**优先调用 `itp_hmiproj_patch(project_path, out_path, ops=[...])`**；未命中的表与控件 100% 逐字节零改动，并自带修改前后 SHA-256 审计。`copy_project_dir` 默认 `true`，会把 `projectInfo.xml`、`logo.*`、`images/fonts/plugins` 等资源一并复制到输出目录，可直接接 `verify(auto_compile=true)`；仅在明确只要裸 `.hmiproj` 时传 `false`。
 3. **整工程新建或大改（`ProjectSpec` + 重建）**：
    - 改已有工程先调 `itp_hmiproj_export(project_path, out_spec_path=...)` 导出 `ProjectSpec`（默认自动反读原工程的 `connections`/`tags`/`alarms` 工程数据表）与 `.provenance.json`；
    - `ProjectSpec` 支持完整工程数据表：`connections[]`（全部 **18 个原厂验证 PLC 驱动**：汇川 H5U/Easy/AM600/H3u/H2u/H5uQlink、Modbus TCP/RTU、西门子 S7-1200/1500/S7-200 SMART、欧姆龙 FINS TCP、三菱 FX3U/FX5U/MelSec-Q\L）、`tags[]`（11 类标量，**严格按驱动校验寄存器地址**，如 Modbus 必须用 `4x 1`/`0x 1` 而非 `40001`）、`alarm_classes[]`（定制内置 `Errors`/`Warnings`/`System` 4 态配色与 3 态文案）、`alarms[]`（离散/模拟报警，支持动态 `limit_tag` 与外部 PLC `hmi_ack_tag`/`plc_ack_tag` 确认位）、`images[]`（自定义图片资产，自动入库 `<out_dir>/images/`），并在控件顶层写 `tag: "<变量名>"` 与 `visibility: {"tag": "<变量名>", "min": 1, "max": 1, "inverted": false}` 自动解析 `tagId`；
    - **CSV/TSV/JSON 点表一键导入**：若现场直接给了 PLC 点表，先调 `itp_import_point_table(source=..., mode="parse"|"merge_spec"|"apply_hmiproj")` 自动校验 18 驱动地址、阻断对只读 PLC 输入区（`1x`/`3x`/`X`/`I`）的误写并批量绑定控件；
    - 先调 `itp_validate_project(project=..., backend="file")`，修正全部 `errors` 与 `capability_issues`，严禁盲目使用 13 类上下文依赖崩溃控件；
-   - 调用 `itp_hmiproj_rebuild(spec=..., out_dir=..., source_project=... 或 base_project=...)` 生成安全副本（引擎自动拒绝覆盖源工程与受保护安装目录）。
+   - **选择触摸屏型号**：在 `ProjectSpec` 顶层写 `device_model`（型号名）、可选 `device_type`（ITP 整数）与 `is_rotate`（竖屏）。已注册模板的型号只写 `device_model` 即可；未注册时写 `device_type`。同分辨率不同型号的 `DeviceType` 不同，**不要用分辨率代替型号**；
+   - 调用 `itp_hmiproj_rebuild(spec=..., out_dir=..., source_project=... 或 base_project=...)` 生成安全副本（引擎自动拒绝覆盖源工程与受保护安装目录）。**新建工程**的输出 `.hmiproj` 文件名、元数据 `Name` 与 `projectInfo.xml` 默认使用 `ProjectSpec.project_name`，不再沿用底座/模板文件名；可用 `project_name=<名字>` 显式覆盖。
 4. **高级工业子系统与多语言配置（按需）**：
    - **QtScript 脚本预检**：写脚本前先调 `itp_lint_qtscript(source=..., known_tags=...)` 拦截 9 大汇川原厂静默陷阱（`for (var i=...)`、ES6 语法、`Bit === 1` 等）；
    - **子系统读写**：调用 `itp_hmiproj_configure(project_path, action="read"|"write", ...)` 一站式配置 `scripts`/`schedulers`、`data_logs`/`alarm_logs`、`trends`、`recipes`、`mqtt`；

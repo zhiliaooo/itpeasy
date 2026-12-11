@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
@@ -20,18 +21,23 @@ from itpeasy.app import (
     import_plc_point_table,
     inspect_hmiproj,
     lint_qtscript_code,
+    list_device_models,
+    list_device_templates,
     list_mcp_resources,
     manage_hmiproj_i18n,
     patch_hmiproj,
     plan_execution_backend,
     read_mcp_resource,
     rebuild_hmiproj_spec,
+    register_device_template,
+    remove_device_template,
     run_doctor,
     validate_project_plan,
     validate_screen_plan,
     verify_hmiproj_simulator,
 )
 from itpeasy.app.file_ops import append_hmiproj_spec
+from itpeasy.backend.file.bridge_cache import get_bridge_transport_status
 from itpeasy.bridge.service import DEFAULT_BRIDGE_URL, ensure_bridge_running
 from itpeasy.clipboard.win32 import read_itp_formats
 from itpeasy.dsl.models import ProjectSpec, ScreenSpec
@@ -59,8 +65,112 @@ LOCAL_ONLY_TOOLS = frozenset(
         "itp_lint_qtscript",
         "itp_hmiproj_configure",
         "itp_import_point_table",
+        "itp_list_device_models",
+        "itp_register_device_template",
     }
 )
+
+
+#: Scalar tool arguments that are safe and useful to record in the per-call log.
+#: Complex payloads (screen/project/spec/ops bodies, file paths with customer
+#: names, image bytes) are deliberately never logged; counts are derived below.
+_ARG_SUMMARY_SCALAR_KEYS = (
+    "action",
+    "mode",
+    "backend",
+    "paste_scope",
+    "paste_strategy",
+    "target_version",
+    "force_profile",
+    "screen_id",
+    "auto_compile",
+    "force_compile",
+    "run_simulator",
+    "copy_project_dir",
+    "include_spec",
+    "include_engineering_data",
+    "include_provenance",
+    "acknowledge_itp_open",
+    "allow_partial",
+    "allow_unsafe_widgets",
+    "force",
+    "probe_bridge",
+    "capture_screenshot",
+    "auto_paste",
+    "auto_apply",
+    "settle_seconds",
+    "compile_timeout_s",
+)
+
+
+def _safe_summary_scalar(value: Any) -> Any:
+    """Return a short scalar for logging, or ``None`` when it is not safe/short."""
+
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= 64 else value[:61] + "..."
+    return None
+
+
+def _summarize_tool_arguments(arguments: dict[str, Any] | None) -> dict[str, Any]:
+    """Build a compact, non-sensitive summary of one ``tools/call`` payload.
+
+    Only allow-listed scalars and list lengths are emitted. Full ``spec`` /
+    ``screen`` / ``project`` objects and file paths stay out of the log so that
+    customer data and multi-megabyte payloads never reach stderr.
+    """
+
+    args = arguments if isinstance(arguments, dict) else {}
+    summary: dict[str, Any] = {}
+    for key in _ARG_SUMMARY_SCALAR_KEYS:
+        if key not in args:
+            continue
+        value = _safe_summary_scalar(args[key])
+        if value is not None:
+            summary[key] = value
+
+    ops = args.get("ops")
+    if isinstance(ops, list):
+        summary["ops_count"] = len(ops)
+
+    widgets = args.get("widgets")
+    if isinstance(widgets, list):
+        summary["widgets_count"] = len(widgets)
+
+    screen = args.get("screen")
+    if isinstance(screen, dict):
+        screen_widgets = screen.get("widgets")
+        if isinstance(screen_widgets, list):
+            summary["widgets_count"] = len(screen_widgets)
+
+    project = args.get("project")
+    if isinstance(project, dict):
+        screens = project.get("screens")
+        if isinstance(screens, list):
+            summary["screens_count"] = len(screens)
+
+    steps = args.get("steps")
+    if isinstance(steps, list):
+        summary["steps_count"] = len(steps)
+
+    updates = args.get("updates")
+    if isinstance(updates, list):
+        summary["updates_count"] = len(updates)
+
+    spec = args.get("spec")
+    if isinstance(spec, dict):
+        summary["spec_source"] = "inline"
+    elif isinstance(spec, str):
+        summary["spec_source"] = "path"
+
+    out_spec_path = args.get("out_spec_path")
+    if isinstance(out_spec_path, str) and out_spec_path.strip():
+        summary["has_out_spec_path"] = True
+
+    return summary
 
 
 def _tool_needs_desktop_bridge(name: str, arguments: dict[str, Any]) -> bool:
@@ -698,6 +808,69 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "itp_list_device_models",
+        "description": (
+            "List the locally installed InoTouchPad physical-device models parsed from "
+            "<vendor_dir>/UnifiedDevices/PhysicalDevices/deviceType.xml, including resolution, "
+            "series, registered device-template status, and calibrated DeviceType. Use this to "
+            "confirm the exact model before creating a project."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "series": {
+                    "type": "string",
+                    "description": "Optional series filter (e.g. IT7000, ITS7000, APSeries).",
+                },
+                "resolution": {
+                    "type": "string",
+                    "description": "Optional 'WxH' filter, matching landscape or rotated resolution.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional case-insensitive model-name substring.",
+                },
+            },
+        },
+    },
+    {
+        "name": "itp_register_device_template",
+        "description": (
+            "Register a blank InoTouchPad project folder as the reusable template for one device "
+            "model. Copies the whole project directory into the per-user device-template registry, "
+            "validates the model resolution against the vendor catalog, and records the model's "
+            "DeviceType for exact offline new-project rebuilds. action='remove' deletes a template."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["register", "list", "remove"],
+                    "default": "register",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Device model name from itp_list_device_models (e.g. 'IT7150E').",
+                },
+                "project_path": {
+                    "type": "string",
+                    "description": "Blank .hmiproj file or its project directory (for action='register').",
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Replace an existing template for the same model.",
+                },
+                "delete_files": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "For action='remove', also delete the copied template folder.",
+                },
+            },
+        },
+    },
+    {
         "name": "itp_widget_schema",
         "description": (
             "Inspect BOTH the Canonical DSL v1.0 contract (exact top-level fields `type`, `x`, `y`, "
@@ -805,6 +978,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "is installed locally: auto-discovers a read-only official sample under <vendor_dir>/examples/."
                     ),
                 },
+                "project_name": {
+                    "type": "string",
+                    "description": (
+                        "Optional output project name for new builds. Defaults to the spec's "
+                        "`project_name`. Renames the output .hmiproj, the metadata Name property, "
+                        "and the copied projectInfo.xml."
+                    ),
+                },
                 "force": {"type": "boolean", "default": False},
                 "allow_unsafe_widgets": {"type": "boolean", "default": False},
                 "allow_partial": {
@@ -868,8 +1049,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "force": {"type": "boolean", "default": False},
                 "copy_project_dir": {
                     "type": "boolean",
-                    "default": False,
-                    "description": "When true, also copy projectInfo.xml and resource folders beside out_path.",
+                    "default": True,
+                    "description": (
+                        "When true (default), also copy projectInfo.xml, logo.* and resource "
+                        "folders beside out_path so the output can be compiled directly; "
+                        "pass false to publish only the .hmiproj file."
+                    ),
                 },
                 "acknowledge_itp_open": {
                     "type": "boolean",
@@ -1019,7 +1204,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Optional [width, height] HMI canvas size for viewport click offset.",
                 },
                 "window_timeout_s": {"type": "number", "default": 30.0},
-                "settle_seconds": {"type": "number", "default": 3.5},
+                "settle_seconds": {"type": "number", "default": 2.0},
                 "inline_images": {"type": "boolean", "default": True},
             },
             "required": ["project_dir"],
@@ -1217,6 +1402,19 @@ class MCPDispatcher:
 
     def handle_request(self, message: dict[str, Any]) -> dict[str, Any] | None:
         if self.bridge_url and not self.auto_start_bridge:
+            method = message.get("method")
+            if method == "tools/call":
+                params = message.get("params") or {}
+                started = time.perf_counter()
+                response = self._proxy_to_bridge(message)
+                ok = not (isinstance(response, dict) and "error" in response)
+                self._log_tool_call(
+                    str(params.get("name") or "") if isinstance(params, dict) else "",
+                    started,
+                    ok,
+                    params.get("arguments") if isinstance(params, dict) else None,
+                )
+                return response
             return self._proxy_to_bridge(message)
 
         req_id = message.get("id")
@@ -1278,59 +1476,98 @@ class MCPDispatcher:
         if method == "tools/call":
             tool_name = str(params.get("name") or "")
             arguments = dict(params.get("arguments") or {})
-            if self.auto_start_bridge and _tool_needs_desktop_bridge(tool_name, arguments):
-                resolved_url, _health, ensure_err = self._bridge_ensurer(
-                    explicit_url=self.bridge_url,
-                    token=self.bridge_token,
-                    auto_discover=True,
-                    auto_start_uiaccess=True,
-                    default_url=self.auto_bridge_url,
-                )
-                if resolved_url:
-                    resp, proxy_err = self._proxy_to_bridge_url(resolved_url, message)
-                    if proxy_err is not None:
-                        retry_url, _retry_health, _retry_err = self._bridge_ensurer(
-                            explicit_url=self.bridge_url,
-                            token=self.bridge_token,
-                            auto_discover=True,
-                            auto_start_uiaccess=True,
-                            default_url=self.auto_bridge_url,
-                        )
-                        if retry_url:
-                            resp, proxy_err = self._proxy_to_bridge_url(retry_url, message)
-                    if proxy_err is None:
-                        return resp
+            started = time.perf_counter()
+            outcome = {"ok": False}
+            try:
+                if self.auto_start_bridge and _tool_needs_desktop_bridge(tool_name, arguments):
+                    resolved_url, _health, ensure_err = self._bridge_ensurer(
+                        explicit_url=self.bridge_url,
+                        token=self.bridge_token,
+                        auto_discover=True,
+                        auto_start_uiaccess=True,
+                        default_url=self.auto_bridge_url,
+                    )
+                    if resolved_url:
+                        resp, proxy_err = self._proxy_to_bridge_url(resolved_url, message)
+                        if proxy_err is not None:
+                            retry_url, _retry_health, _retry_err = self._bridge_ensurer(
+                                explicit_url=self.bridge_url,
+                                token=self.bridge_token,
+                                auto_discover=True,
+                                auto_start_uiaccess=True,
+                                default_url=self.auto_bridge_url,
+                            )
+                            if retry_url:
+                                resp, proxy_err = self._proxy_to_bridge_url(retry_url, message)
+                        if proxy_err is None:
+                            outcome["ok"] = not (
+                                isinstance(resp, dict) and "error" in resp
+                            )
+                            return resp
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {"code": -32000, "message": proxy_err},
+                        }
+                    if ensure_err:
+                        sys.stderr.write(f"[itpeasy-mcp] Desktop Bridge unavailable, using local controller: {ensure_err}\n")
+                        sys.stderr.flush()
+
+                try:
+                    content = self._dispatch_tool(tool_name, arguments)
+                    outcome["ok"] = True
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "error": {"code": -32000, "message": proxy_err},
+                        "result": {"content": content, "isError": False},
                     }
-                if ensure_err:
-                    sys.stderr.write(f"[itpeasy-mcp] Desktop Bridge unavailable, using local controller: {ensure_err}\n")
-                    sys.stderr.flush()
-
-            try:
-                content = self._dispatch_tool(tool_name, arguments)
-                return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"content": content, "isError": False},
-                }
-            except Exception as exc:
-                return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
-                        "isError": True,
-                    },
-                }
+                except Exception as exc:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                            "isError": True,
+                        },
+                    }
+            finally:
+                self._log_tool_call(tool_name, started, outcome["ok"], arguments)
 
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
+
+    def _log_tool_call(
+        self,
+        tool_name: str,
+        started: float,
+        ok: bool,
+        arguments: dict[str, Any] | None = None,
+    ) -> None:
+        """Emit one structured stderr line per tool call for field attribution.
+
+        The JSON-RPC result shape is left untouched; stderr is not part of the
+        stdio MCP protocol, so existing clients keep the same tool contract.
+        ``arg_summary`` records only allow-listed scalars and derived counts
+        (for example ``ops_count``), never full specs or sensitive payloads.
+        """
+
+        record = {
+            "event": "mcp_tool_call",
+            "tool": tool_name,
+            "arg_summary": _summarize_tool_arguments(arguments),
+            "duration_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            "ok": bool(ok),
+        }
+        transport = get_bridge_transport_status()
+        if transport["last_tier"] is not None:
+            record["bridge_tier"] = transport["last_tier"]
+        sys.stderr.write(
+            "[itpeasy-mcp] " + json.dumps(record, ensure_ascii=False) + "\n"
+        )
+        sys.stderr.flush()
 
     def _attach_screenshot_if_present(
         self,
@@ -1378,6 +1615,39 @@ class MCPDispatcher:
             )
             return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
 
+        if name == "itp_list_device_models":
+            data = list_device_models(
+                series=args.get("series"),
+                resolution=args.get("resolution"),
+                query=args.get("query"),
+            )
+            return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
+
+        if name == "itp_register_device_template":
+            action = str(args.get("action", "register")).strip().lower()
+            if action == "list":
+                data = list_device_templates()
+            elif action == "remove":
+                if not str(args.get("model") or "").strip():
+                    raise ValueError("model is required for action='remove'")
+                data = remove_device_template(
+                    str(args["model"]),
+                    delete_files=bool(args.get("delete_files", True)),
+                )
+            elif action == "register":
+                if not str(args.get("model") or "").strip():
+                    raise ValueError("model is required for action='register'")
+                if not str(args.get("project_path") or "").strip():
+                    raise ValueError("project_path is required for action='register'")
+                data = register_device_template(
+                    str(args["model"]),
+                    str(args["project_path"]),
+                    overwrite=bool(args.get("overwrite", False)),
+                )
+            else:
+                raise ValueError(f"Unknown action {action!r}; expected register, list, or remove.")
+            return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
+
         if name == "itp_widget_schema":
             data = get_widget_schema(
                 args.get("kind"),
@@ -1413,6 +1683,7 @@ class MCPDispatcher:
                 allow_partial=bool(args.get("allow_partial", False)),
                 align_z_value=bool(args.get("align_z_value", False)),
                 acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
+                project_name=args.get("project_name"),
             )
             return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
 
@@ -1556,7 +1827,7 @@ class MCPDispatcher:
                 args["out_path"],
                 list(args["ops"]),
                 force=bool(args.get("force", False)),
-                copy_project_dir=bool(args.get("copy_project_dir", False)),
+                copy_project_dir=bool(args.get("copy_project_dir", True)),
                 acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
             )
             return [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]
@@ -1588,7 +1859,7 @@ class MCPDispatcher:
                 output_dir=args.get("output_dir"),
                 screen_size=args.get("screen_size"),
                 window_timeout_s=float(args.get("window_timeout_s", 30.0)),
-                settle_seconds=float(args.get("settle_seconds", 3.5)),
+                settle_seconds=float(args.get("settle_seconds", 2.0)),
             )
             content = [
                 {"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}

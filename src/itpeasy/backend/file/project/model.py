@@ -134,6 +134,23 @@ class _ProjectReadMixin:
         )
         return (rows[0][0] or "") if rows else ""
 
+    def screen_row_names(self) -> dict[int, str]:
+        """Return every ``Screen`` row's ``Name`` in a single query.
+
+        A full-project export needs one label per widget row.  Querying
+        ``screen_row_name`` per row costs one native bridge round-trip each
+        (3,775 calls / ~12.8s on the field project) with a 0% cache hit rate
+        because every ``Screen.Id`` is unique.  One full-table scan replaces
+        them all; it uses no bound parameters, so the SQLite variable limit is
+        not a concern.
+        """
+
+        rows = self._query('SELECT Id, Name FROM "Screen"')
+        return {
+            self._as_int(row[0]): (row[1] or "")
+            for row in rows
+        }
+
     def screen_list_ids_by_name(self, name: str) -> list[int]:
         """Return every ``ScreenList.Id`` whose ``Name`` equals ``name``."""
 

@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from typing import Any
@@ -17,6 +18,7 @@ from itpeasy.version.detector import detect_registry_versions
 SW_SHOWNORMAL = 1
 
 UIPI_ERROR_CODE = "UIPI_PRIVILEGE_MISMATCH"
+RUNTIME_DB_LOCKED = "RUNTIME_DB_LOCKED"
 UIPI_PRIVILEGE_MISMATCH_MESSAGE = (
     "UIPI privilege mismatch: InoTouchPad is running with higher privileges than Bridge. "
     "Relaunch Bridge as Administrator for automated Ctrl+V."
@@ -285,9 +287,175 @@ class CompileArtifactsStatus:
     complete: bool
     stage: str
     missing: tuple[str, ...]
+    # 资源打包完整性：runtime.bin 的名字表必须覆盖 obj/images/ 下已生成的
+    # .qm/.css。ITP 在 runtime.db 被占用时会静默跳过打包，只留下 .sr 条目。
+    resource_pack_ok: bool = False
+    runtime_bin_entries: int = 0
+    resource_missing: tuple[str, ...] = ()
+    runtime_bin_parse_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(slots=True)
+class RuntimeDbLockStatus:
+    """``runtime.db`` 文件锁探测结果（编译/模拟前置门禁）。"""
+
+    locked: bool
+    paths: tuple[str, ...] = ()
+    error_code: str | None = None
+    error: str | None = None
+
+
+@dataclass(slots=True)
+class _RuntimeBinInspection:
+    parsed: bool
+    entries: tuple[str, ...] = ()
+    parse_error: str | None = None
+
+
+# runtime.bin 是厂商 qres 容器；5 个样本实测魔数为 ``qres``，故障记录也出现过
+# ``gres`` 的说法，因此两种魔数都接受，但仍按同一布局解析。
+_QRES_MAGICS = (b"qres", b"gres")
+_QRES_VERSION = 1
+# 资源类条目后缀：翻译（.qm）与样式表（.css）是「文字丢失」的直接证据。
+_RUNTIME_RESOURCE_SUFFIXES = (".qm", ".css")
+_MAX_NAME_TABLE_BYTES = 8 * 1024 * 1024
+
+
+def _nonempty_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _inspect_runtime_bin(path: Path) -> _RuntimeBinInspection:
+    """最小只读解析 ``runtime.bin``，只读名字表，不碰块流与目录索引。
+
+    格式依据 ``docs/re/phase-10d-runtime-resources.md`` §2：
+    ``[24 字节大端头][root 数据区][[u32 长度][blob] 块流][名字表][14 字节尾索引]``。
+    名字表项为 ``[u16 UTF-16 码元数][u32 哈希][UTF-16BE 名字]``。这里只验证
+    头偏移与名字表边界；任何解析失败都返回 ``parsed=False``，由上层按
+    「资源未确认打包」保守处理，绝不猜测为完整。
+    """
+    try:
+        size = path.stat().st_size
+        if size < 24:
+            return _RuntimeBinInspection(False, (), "runtime.bin 不足 24 字节，缺少容器头")
+        with path.open("rb") as fh:
+            magic, version, tail_off, _key_len, name_off, rel = struct.unpack(
+                ">4sIIIII", fh.read(24)
+            )
+            if magic not in _QRES_MAGICS:
+                return _RuntimeBinInspection(False, (), f"容器魔数不是 qres/gres：{magic!r}")
+            if version != _QRES_VERSION:
+                return _RuntimeBinInspection(False, (), f"未验证的容器版本 {version}")
+            data_start = 24 + rel
+            if not (24 <= name_off <= tail_off <= size) or data_start > name_off:
+                return _RuntimeBinInspection(False, (), "名字表/尾索引偏移越界")
+            table_len = tail_off - name_off
+            if table_len == 0:
+                return _RuntimeBinInspection(True, (), None)
+            if table_len > _MAX_NAME_TABLE_BYTES:
+                return _RuntimeBinInspection(False, (), "名字表异常过大")
+            fh.seek(name_off)
+            table = fh.read(table_len)
+            if len(table) != table_len:
+                return _RuntimeBinInspection(False, (), "名字表读取不完整（文件可能正被写入）")
+    except OSError as exc:
+        return _RuntimeBinInspection(False, (), f"读取 runtime.bin 失败：{exc}")
+
+    names: list[str] = []
+    pos = 0
+    while pos < len(table):
+        if pos + 6 > len(table):
+            return _RuntimeBinInspection(False, tuple(names), "名字表项头被截断")
+        units, _hash = struct.unpack(">HI", table[pos : pos + 6])
+        pos += 6
+        end = pos + units * 2
+        if units == 0 or end > len(table):
+            return _RuntimeBinInspection(False, tuple(names), "名字表项长度越界")
+        names.append(table[pos:end].decode("utf-16-be", errors="replace"))
+        pos = end
+    return _RuntimeBinInspection(True, tuple(names), None)
+
+
+def _expected_resource_names(obj_dir: Path) -> tuple[str, ...]:
+    """收集 ``obj/images/`` 下厂商已生成、理应打进 runtime.bin 的资源文件。"""
+    images = obj_dir / "images"
+    if not images.is_dir():
+        return ()
+    try:
+        names = {
+            item.name
+            for item in images.iterdir()
+            if item.is_file()
+            and item.suffix.lower() in _RUNTIME_RESOURCE_SUFFIXES
+            and _nonempty_file(item)
+        }
+    except OSError:
+        return ()
+    return tuple(sorted(names))
+
+
+PROJECT_RESOURCE_DIRS = ("fonts", "images", "plugins")
+
+
+def inspect_project_resources(project_dir: Path) -> tuple[str, ...]:
+    """Return the compile-relevant project resources missing from ``project_dir``.
+
+    InoTouchPad can compile projects that reference no external assets even
+    when these entries are absent (verified against vendor examples), so the
+    tuple is diagnostic: :func:`is_bare_project_output` decides whether the
+    whole directory is a patch output that cannot be compiled.
+    """
+
+    root = Path(project_dir).expanduser()
+    missing: list[str] = []
+    for name in PROJECT_RESOURCE_DIRS:
+        if not (root / name).is_dir():
+            missing.append(name)
+    try:
+        has_logo = any(
+            path.is_file()
+            for pattern in ("logo.*", "default_logo.*")
+            for path in root.glob(pattern)
+        )
+    except OSError:
+        has_logo = False
+    if not has_logo:
+        missing.append("logo.*")
+    return tuple(missing)
+
+
+def is_bare_project_output(project_dir: Path) -> bool:
+    """Return ``True`` when the directory holds only ``.hmiproj`` copies.
+
+    ``patch(copy_project_dir=false)`` publishes exactly one encrypted file and
+    no sibling resources.  Such a directory cannot produce the runtime bundle;
+    the verify precheck rejects it before ITP starts.  Any other top-level file
+    or directory (``projectInfo.xml``, ``images/``, ``default_logo.png``,
+    ``runtime.ini`` …) means the caller supplied a real project layout, so the
+    compile is attempted and the ``partial-output`` fast-fail covers failures.
+    """
+
+    root = Path(project_dir).expanduser()
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        name = entry.name.casefold()
+        if entry.is_dir():
+            return False
+        if name.endswith(".hmiproj") or ".hmiproj." in name:
+            continue
+        if name.startswith("."):
+            continue
+        return False
+    return True
 
 
 def inspect_compile_artifacts(project_dir: Path) -> CompileArtifactsStatus:
@@ -296,32 +464,43 @@ def inspect_compile_artifacts(project_dir: Path) -> CompileArtifactsStatus:
     Empty (0-byte) files are treated as missing so a half-written compile can
     never be reported as complete.  Stages mirror the vendor pipeline:
     ``no-output`` -> ``partial-output`` -> ``compiled-objects-only`` ->
-    ``runtime-bundle``.
+    ``resource-pack-incomplete`` -> ``runtime-bundle``.
+
+    资源完整性按结构判定：``obj/images/`` 下每个非空 ``.qm``/``.css`` 都必须
+    出现在 ``runtime.bin`` 名字表中，而不比较任何项目专属大小或条目数。
+    ``runtime.db`` 被占用时 ITP 会静默跳过资源打包（``runtime.bin`` 只剩
+    ``.sr``），此时即使五个结构文件都存在也判为不完整。
     """
 
     root = Path(project_dir).expanduser()
 
-    def _nonempty(path: Path) -> bool:
-        try:
-            return path.is_file() and path.stat().st_size > 0
-        except OSError:
-            return False
-
     obj = root / "obj"
     obj_dir = obj.is_dir()
     try:
-        sr_count = sum(1 for path in obj.glob("*.sr") if _nonempty(path)) if obj_dir else 0
+        sr_count = sum(1 for path in obj.glob("*.sr") if _nonempty_file(path)) if obj_dir else 0
     except OSError:
         sr_count = 0
 
-    obj_runtime_db = _nonempty(obj / "runtime.db")
-    runtime_ini = _nonempty(root / "runtime.ini")
-    runtime_db = _nonempty(root / "runtime.db")
-    runtime_bin = _nonempty(root / "runtime.bin")
+    obj_runtime_db = _nonempty_file(obj / "runtime.db")
+    runtime_ini = _nonempty_file(root / "runtime.ini")
+    runtime_db = _nonempty_file(root / "runtime.db")
+    runtime_bin = _nonempty_file(root / "runtime.bin")
+
+    expected_resources = _expected_resource_names(obj)
+    if runtime_bin:
+        bin_inspection = _inspect_runtime_bin(root / "runtime.bin")
+    else:
+        bin_inspection = _RuntimeBinInspection(False, (), "runtime.bin 缺失或为空")
+    packed_names = {name.casefold() for name in bin_inspection.entries}
+    resource_missing = tuple(
+        name for name in expected_resources if name.casefold() not in packed_names
+    )
+    # 容器不可解析时无法确认资源是否进包，一律按缺失处理（保守）。
+    resource_pack_ok = bin_inspection.parsed and not resource_missing
 
     compile_objects = bool(sr_count and obj_runtime_db)
     runtime_bundle = runtime_ini and runtime_db and runtime_bin
-    complete = compile_objects and runtime_bundle
+    complete = compile_objects and runtime_bundle and resource_pack_ok
 
     missing: list[str] = []
     if not sr_count:
@@ -335,8 +514,8 @@ def inspect_compile_artifacts(project_dir: Path) -> CompileArtifactsStatus:
     if not runtime_bin:
         missing.append("runtime.bin")
 
-    if complete:
-        stage = "runtime-bundle"
+    if compile_objects and runtime_bundle:
+        stage = "runtime-bundle" if resource_pack_ok else "resource-pack-incomplete"
     elif compile_objects:
         stage = "compiled-objects-only"
     elif sr_count or obj_runtime_db:
@@ -357,16 +536,66 @@ def inspect_compile_artifacts(project_dir: Path) -> CompileArtifactsStatus:
         complete=complete,
         stage=stage,
         missing=tuple(missing),
+        resource_pack_ok=resource_pack_ok,
+        runtime_bin_entries=len(bin_inspection.entries),
+        resource_missing=resource_missing,
+        runtime_bin_parse_error=bin_inspection.parse_error,
+    )
+
+
+def check_runtime_db_locks(project_dir: Path) -> RuntimeDbLockStatus:
+    """在编译/模拟前探测 ``runtime.db`` 与 ``obj/runtime.db`` 是否被独占。
+
+    ITP 的资源打包步骤写不进被占用的 ``runtime.db`` 时会静默失败，产出的
+    ``runtime.bin`` 缺少 ``.qm``/``.css``，模拟器里非起始页文字全部为空。
+    这里复用文件后端的 :func:`~itpeasy.backend.file.codec.ensure_not_locked`
+    （``CreateFileW`` 共享冲突探测），一旦占用就返回明确错误码，禁止静默继续。
+    """
+    root = Path(project_dir).expanduser()
+    targets = (root / "runtime.db", root / "obj" / "runtime.db")
+    try:
+        from itpeasy.backend.file.codec import HmiprojCodecError, ensure_not_locked
+    except Exception:  # 文件后端不可用时不阻断桌面路径
+        return RuntimeDbLockStatus(locked=False)
+
+    locked_paths: list[str] = []
+    for target in targets:
+        try:
+            ensure_not_locked(target)
+        except HmiprojCodecError:
+            locked_paths.append(str(target))
+
+    if not locked_paths:
+        return RuntimeDbLockStatus(locked=False)
+
+    paths = tuple(locked_paths)
+    error = (
+        "runtime.db 被其它进程独占，InoTouchPad 编译会静默跳过资源打包"
+        "（.qm/.css 不进入 runtime.bin），模拟器将丢失非起始页文字；"
+        "请用 Restart Manager / Process Explorer 定位并关闭占用进程后重试。"
+        f"被占用文件：{', '.join(paths)}"
+    )
+    return RuntimeDbLockStatus(
+        locked=True,
+        paths=paths,
+        error_code=RUNTIME_DB_LOCKED,
+        error=error,
     )
 
 
 __all__ = [
     "CompileArtifactsStatus",
+    "RUNTIME_DB_LOCKED",
+    "RuntimeDbLockStatus",
+    "PROJECT_RESOURCE_DIRS",
     "UIPI_ERROR_CODE",
     "UIPI_PRIVILEGE_MISMATCH_MESSAGE",
+    "check_runtime_db_locks",
     "find_itp_executable",
     "find_simulator_executable",
     "inspect_compile_artifacts",
+    "inspect_project_resources",
+    "is_bare_project_output",
     "launch_itp_non_elevated",
     "launch_itp_process",
     "uipi_recovery_guidance",

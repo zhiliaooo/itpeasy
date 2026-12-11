@@ -35,6 +35,16 @@ from .codec import (
     get_effective_protected_dirs,
     has_sqlite_key,
 )
+from .device_catalog import (
+    DEVICE_CATALOG_REL,
+    RESOLUTION_DEVICE_TYPE_DEFAULTS,
+    DeviceCatalog,
+    DeviceModel,
+    device_type_for_resolution,
+    discover_device_catalog_path,
+    load_device_catalog,
+    parse_resolution,
+)
 from .header import (
     HmiprojHeader,
     HmiprojHeaderError,
@@ -229,6 +239,14 @@ __all__ = [
     "build_minimal_screen_data",
     "classify_folder",
     "compare_specs",
+    "DEVICE_CATALOG_REL",
+    "DeviceCatalog",
+    "DeviceModel",
+    "RESOLUTION_DEVICE_TYPE_DEFAULTS",
+    "discover_device_catalog_path",
+    "device_type_for_resolution",
+    "load_device_catalog",
+    "parse_resolution",
     "discover_default_base_project",
     "discover_vendor_dirs",
     "ensure_write_target_allowed",

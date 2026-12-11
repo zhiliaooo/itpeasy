@@ -21,6 +21,8 @@ from itpeasy.mcp_server.server import (
 )
 from itpeasy.runtime.controller import BridgeController
 
+from tests._runtime_artifacts import build_qres
+
 
 def _fake_controller() -> BridgeController:
     return BridgeController(
@@ -94,7 +96,7 @@ class TestV03McpIntegration(unittest.TestCase):
             (root / "obj" / "runtime.db").write_bytes(b"DB")
             (root / "runtime.ini").write_text("[runtime]\n", encoding="utf-8")
             (root / "runtime.db").write_bytes(b"DB")
-            (root / "runtime.bin").write_bytes(b"BIN")
+            (root / "runtime.bin").write_bytes(build_qres(("s1.sr",)))
 
             resp2 = dispatcher.handle_request(
                 {
