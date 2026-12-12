@@ -487,6 +487,10 @@ class TagSpec:
     max_value: float | None = None
     comment: str = ""
     address_base: int = 10
+    #: ``TagList`` group as a name (``"标签变量组_301"``) or a positive
+    #: ``TagList.Id``.  ``None`` keeps the existing row's group on update and
+    #: falls back to the project default for new rows.
+    group: str | int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "TagSpec":
@@ -571,6 +575,27 @@ class TagSpec:
         raw_base = data.get("address_base", data.get("addressBase", 10))
         if isinstance(raw_base, bool) or not isinstance(raw_base, int) or raw_base not in (8, 10):
             raise ValueError(f"TagSpec {name!r} 'address_base' must be 8 or 10.")
+        raw_group = data.get(
+            "group", data.get("group_name", data.get("groupName", data.get("group_id")))
+        )
+        group: str | int | None
+        if raw_group is None or (isinstance(raw_group, str) and not raw_group.strip()):
+            group = None
+        elif isinstance(raw_group, bool) or not isinstance(raw_group, (str, int)):
+            raise ValueError(
+                f"TagSpec {name!r} 'group' must be a TagList name, a positive "
+                "TagList.Id, or null."
+            )
+        elif isinstance(raw_group, int):
+            if raw_group <= 0:
+                raise ValueError(
+                    f"TagSpec {name!r} 'group' Id must be positive (got {raw_group})."
+                )
+            group = raw_group
+        else:
+            group = raw_group.strip()
+            if group.isdigit() and int(group) > 0:
+                group = int(group)
         return cls(
             name=name.strip(),
             data_type=canonical,
@@ -584,6 +609,7 @@ class TagSpec:
             max_value=optional_float("max_value"),
             comment=comment,
             address_base=raw_base,
+            group=group,
         )
 
     def to_dict(self) -> dict[str, Any]:

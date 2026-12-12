@@ -47,7 +47,7 @@ description: Design, inspect, validate, and build industrial HMI screens and mul
 
 前提：`itp_doctor` 返回 `file_backend.ready == true`（若提示缺少 `sqlite3.dll`，按返回的 `recommendations` 引导用户确认 ITP 安装目录或降级走剪贴板轨）。
 
-1. **只读摸底**：调用 `itp_hmiproj_info(project_path)` 查看工程元信息与全部 5 类画面清单（`normal` / `template` / `popup` / `screen_in_screen` / `keyboard`）。
+1. **只读摸底**：调用 `itp_hmiproj_info(project_path)` 查看工程元信息与全部 5 类画面清单（`normal` / `template` / `popup` / `screen_in_screen` / `keyboard`），并读取变量清单（`tags_count` + `tags.names/items`，含 `tag_id`/`data_type`/`address`/`group_id`/`group_name`）。PLC 全局变量通常以全名 `Application.HMI.<短名>` 存储：`tag_query` 传入短名即可按后缀匹配（大小写不敏感），返回匹配到的完整名；大工程用 `tag_offset`/`tag_limit` 分页。
 2. **小范围局部修改（优先使用，零破坏）**：如果只是修改已有工程里的少数控件文本/位置、画面名/背景色、PLC 连接 IP、变量名称/地址/初始值、或控件变量/跳页绑定，**优先调用 `itp_hmiproj_patch(project_path, out_path, ops=[...])`**；未命中的表与控件 100% 逐字节零改动，并自带修改前后 SHA-256 审计。`copy_project_dir` 默认 `true`，会把 `projectInfo.xml`、`logo.*`、`images/fonts/plugins` 等资源一并复制到输出目录，可直接接 `verify(auto_compile=true)`；仅在明确只要裸 `.hmiproj` 时传 `false`。
 3. **整工程新建或大改（`ProjectSpec` + 重建）**：
    - 改已有工程先调 `itp_hmiproj_export(project_path, out_spec_path=...)` 导出 `ProjectSpec`（默认自动反读原工程的 `connections`/`tags`/`alarms` 工程数据表）与 `.provenance.json`；

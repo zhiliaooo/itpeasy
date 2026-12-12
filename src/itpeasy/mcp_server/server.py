@@ -896,13 +896,38 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "itp_hmiproj_info",
         "description": (
             "Offline read-only inspection of an encrypted InoTouchPad .hmiproj file: returns header "
-            "metadata, SQLite integrity status, table counts, and all 5-kind screens (normal, "
-            "template, popup, screen_in_screen, keyboard). Requires local InoTouchPad sqlite3.dll."
+            "metadata, SQLite integrity status, table counts, all 5-kind screens (normal, "
+            "template, popup, screen_in_screen, keyboard), and the project variable list "
+            "(Tags count + names/items with TagList group_id/group_name). tag_query accepts a "
+            "short name (Application.HMI.<name> is matched by suffix) or the full name; large "
+            "projects page the list with tag_offset/tag_limit. Requires local InoTouchPad sqlite3.dll."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project_path": {"type": "string", "description": "Path to the .hmiproj file."},
+                "include_tags": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include the variable overview (tags_count + tags).",
+                },
+                "tag_query": {
+                    "type": "string",
+                    "description": "Optional short/full variable name filter (case-insensitive).",
+                },
+                "tag_offset": {
+                    "type": "integer",
+                    "default": 0,
+                    "minimum": 0,
+                    "description": "Paging offset into the (filtered) variable list.",
+                },
+                "tag_limit": {
+                    "type": "integer",
+                    "default": 200,
+                    "minimum": 1,
+                    "maximum": 5000,
+                    "description": "Maximum variables returned in names/items (tags_count stays total).",
+                },
             },
             "required": ["project_path"],
         },
@@ -1658,7 +1683,13 @@ class MCPDispatcher:
             return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
 
         if name == "itp_hmiproj_info":
-            data = inspect_hmiproj(args["project_path"])
+            data = inspect_hmiproj(
+                args["project_path"],
+                include_tags=bool(args.get("include_tags", True)),
+                tag_query=args.get("tag_query"),
+                tag_offset=args.get("tag_offset", 0),
+                tag_limit=args.get("tag_limit", 200),
+            )
             return [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]
 
         if name == "itp_hmiproj_export":

@@ -300,7 +300,13 @@ class TestMCPToolsAndResources(unittest.TestCase):
             assert resp is not None
             self.assertFalse(resp["result"]["isError"])
             self.assertEqual(json.loads(resp["result"]["content"][0]["text"])["screen_count"], 3)
-            mock_info.assert_called_once_with("a.hmiproj")
+            mock_info.assert_called_once_with(
+                "a.hmiproj",
+                include_tags=True,
+                tag_query=None,
+                tag_offset=0,
+                tag_limit=200,
+            )
 
         with mock.patch(
             "itpeasy.mcp_server.server.export_hmiproj_spec",

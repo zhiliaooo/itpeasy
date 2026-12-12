@@ -66,7 +66,7 @@ from .serialize import (
     bit_button_nav_target,
     widget_class_and_row_data,
 )
-from .tags import rewrite_widget_tag_id
+from .tags import match_tag_names, rewrite_widget_tag_id
 
 #: Property name under which InoTouchPad keeps a screen's translated name.
 SCREEN_NAME_I18N_PROP = "name"
@@ -548,11 +548,22 @@ def _parse_bindings(
                 "not part of the appended widget list"
             )
         if tag_name not in tag_ids:
-            raise HmiprojAppendError(
-                f"{field}[{index}] references tag {tag_name!r}, which does not "
-                "exist in the project's Tags table (tags are never created "
-                "implicitly; add the tag first)"
-            )
+            matches = match_tag_names(tag_ids, tag_name)
+            if len(matches) == 1:
+                tag_name = matches[0]
+            elif len(matches) > 1:
+                preview = ", ".join(repr(match) for match in matches[:8])
+                raise HmiprojAppendError(
+                    f"{field}[{index}] tag {tag_name!r} is ambiguous; match the "
+                    f"full name: {preview}"
+                )
+            else:
+                raise HmiprojAppendError(
+                    f"{field}[{index}] references tag {tag_name!r}, which does not "
+                    "exist in the project's Tags table (tags are never created "
+                    "implicitly; add the tag first). Short names also match the "
+                    "full 'Application.HMI.<name>' form."
+                )
         previous = bindings.get(widget_name)
         if previous is not None and previous != tag_name:
             raise HmiprojAppendError(

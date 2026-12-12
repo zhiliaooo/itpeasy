@@ -57,6 +57,8 @@
 | **未发布（性能第二批）** | patch 单写工作副本省 1 次全库解密；append 审计 `query_many` 批量化；bridge Tier 主动探测 + 降级告警 + 修复 `cache_dir` 误禁用 Tier 0；`compile_project_hidden` **同一工程文件已打开**预检（拒绝并给 `itp_close_itp` 建议；不同工程文件不阻断）；MCP 每次工具调用输出 `duration_ms` 结构化日志 | 🚧 待发布 |
 | **未发布（性能工作流与观测）** | SKILL/AGENTS 固化批量化性能工作流（一次 `patch`/`apply_screen`、一批一 `verify`、`rebuild` 优先、大工程 `out_spec_path` + `include_spec=false`）；MCP `tools/call` 结构化日志新增 `arg_summary`（`ops_count` 等白名单标量/计数，不记录完整 spec 与客户路径，JSON-RPC 结果结构不变） | 🚧 待发布 |
 | **未发布（性能第三批）** | 隐藏编译固定等待调优：F5 前 1.5→0.5s、`stable_seconds` 1.6→0.8、`poll_interval_s` 0.5→0.25；模拟器 `settle_seconds` 3.5→2.0、窗口轮询 0.4→0.2，MCP/app 默认值同步；`partial_output_stale_seconds=20` 不变。ITP 门禁收窄为**同一工程文件**（精确路径/`samefile`，不同工程可并行）。模拟器现场副本实测 4.50s→3.0–3.3s，截图逐像素一致且非空；现场副本实际编译成功一次 8.589s/121 `.sr`。**编译前后对比、官方示例与裸目录回归因两个高完整性可见 ITP（PID 48264/16968）占用而阻塞，待协调独占后补测** | 🚧 待发布（部分实测） |
+| **未发布（变量查询修复）** | `itp_hmiproj_info` 新增变量清单（`tags_count` + 分页 `names/items`，含 `group_id`/`group_name`）；短名/全名大小写不敏感互查（`Application.HMI.<短名>` 后缀匹配）；读取 `TagList` 组映射；`write_tags` 保留原 `GroupId`、支持 `TagSpec.group` 与默认组记录；`patch`/`append`/报警/导出的变量名解析同步支持短名 | 🚧 待发布 |
+
 
 ## 3. 双后端能力对比摘要
 
@@ -78,7 +80,7 @@
 
 基线运行器为 Python 标准库 `unittest`（零第三方依赖），`pytest` 作为可选 `dev` 依赖提供按模块分组运行能力：
 
-- **全量回归**：1,435 项测试（1 项平台跳过），依托 v0.6 常驻 32 位 Worker 桥，Windows 实机全量耗时约 **~96 秒**（公开仓离线子集约 15–30 秒）。
+- **全量回归**：1,459 项测试（1 项平台跳过），依托 v0.6 常驻 32 位 Worker 桥，Windows 实机全量耗时约 **~100 秒**（公开仓离线子集约 15–30 秒）。
 - **现场归因观测**：MCP 每次 `tools/call` 向 stderr 输出一行 `{"event":"mcp_tool_call","tool":...,"arg_summary":...,"duration_ms":...,"ok":...}`；`arg_summary` 只含白名单标量与计数（如 `ops_count`、`auto_compile`、`run_simulator`、`copy_project_dir`、`screen_id`），便于区分批量调用与逐控件调用，不记录完整 spec/工程内容，且不改变 JSON-RPC 结果结构。Skill / AGENTS 已写死对应的性能工作流硬规则。
 - **常用命令**（详细模块分组见 [`../tests/README.md`](../tests/README.md)）：
   ```powershell
@@ -100,3 +102,4 @@
 - **编译输入资源与快速失败**：`verify(auto_compile=true)` 启动 ITP 前识别只有 `.hmiproj` 的裸 patch 输出，约 1 ms 返回 `PROJECT_RESOURCES_MISSING`（同时报告缺失的 `fonts`/`images`/`plugins`/`logo.*`）；含工程载荷的目录（官方示例可能缺 `fonts`/`plugins`/`images`）不会被误杀。`patch` 默认已复制这些资源。隐藏编译在 `partial-output` 阶段 20s 无产物变化会提前失败，但 `no-output`（例如同一工程文件被占用/对话框卡住）仍要等满 `compile_timeout_s`。
 - **固定等待缩短后的适用条件（性能第三批）**：隐藏编译 F5 前等待 0.5s、`stable_seconds=0.8`、轮询 0.25s；模拟器 settle 2.0s、窗口轮询 0.2s。判稳逻辑仍是「产物快照每次变化都重置计时」，因此持续写 `.sr` 的慢机不会被提前判失败；但若厂商在产物之间出现 >0.8s 的静默停顿（杀软扫描、超慢磁盘、超大工程），可能出现提前判定。模拟器已用现场工程只读副本实测：新 settle=2.0 两轮 3.276/2.981s，旧 settle=3.5 两轮 4.500/4.509s，四张首屏 PNG 逐像素一致且非空（1224×981、非零像素 83.67%）。隐藏编译在目标工程与已打开工程不同时成功一次（8.589s、121 `.sr`、产物完整、脚本审计通过）。
 - **隐藏非提权 ITP 与可见高完整性 ITP 并存的已知边界（2026-12-11）**：机器上同时存在两个可见高完整性 ITP 时——PID 48264（客户参考工程，03:54 打开）与 PID 16968（owner 正在编辑的正式现场工程 `华创分切机屏幕V0R2.hmiproj`，11:17 打开）——本 worker（中等完整性）启动的隐藏非提权 ITP 可能**连续 45s 停在主页、编辑器窗口不就绪、F5 尚未发送**；进程/窗口跟踪与 ITP 日志确认该阻塞发生在窗口就绪前，**与 F5 前等待、`stable_seconds`、`poll_interval_s` 等本批等待常量调优无关**。本次决定**不关闭任何可见 ITP**；官方示例/裸目录编译前后对比待 owner 关闭可见 ITP 后补测。`partial_output_stale_seconds=20`、`compile_timeout_s=90` 未改。
+- **变量查询现场核对（2026-12-12）**：在指定备份工程 `HMI_备份_20261210_1922` 的整目录临时副本上，`itp_hmiproj_info` 返回 `tags_count=10594`，`TagList` 组映射为 `1/2/3/301/10001`（`301=标签变量组_301`，5,590 个变量）；截图中的 30 个短名仅命中 7 个，其余 23 个在该 `.hmiproj` 的 `Tags` 表中确实不存在（全库后缀搜索 0 命中）。同一时刻正式目录 `HMI/华创分切机屏幕V0R2.hmiproj` 的只读副本命中 **29/30**（仅 `fUnwindDiameter` 不在 `Tags` 中），29 个均解析为 `Application.HMI.<短名>`、`group_id=301`、`group_name=标签变量组_301`。因此“查不到”的软件缺陷已修复（短名 0→29/30 可查）；备份工程内 23 个变量缺失属于数据来源/导入落盘问题，不是查询逻辑，需 owner 确认应使用哪份工程作为验收基线。

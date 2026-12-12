@@ -66,6 +66,7 @@ from .tags import (
     QVARIANT_BOOL,
     QVARIANT_INT,
     insert_widget_properties,
+    match_tag_names,
     rewrite_widget_tag_id,
 )
 
@@ -1037,9 +1038,10 @@ def _op_rename_tag(
     new_name = _require_identifier(op, "new_name", index)
     tag = _tag_row(con, old_name, index)
     tag_id = int(tag["Id"])
-    target = old_name
+    full_old_name = str(tag.get("Name") or old_name)
+    target = full_old_name
 
-    if new_name == old_name:
+    if new_name == full_old_name:
         return _outcome(
             index=index,
             op=op["op"],
@@ -1058,7 +1060,7 @@ def _op_rename_tag(
             f"(Id {duplicate[0]})"
         )
 
-    _reject_script_references(con, old_name, index)
+    _reject_script_references(con, full_old_name, index)
     touched = ["Tags"]
     references = _rewrite_function_args(
         con,
@@ -1068,7 +1070,7 @@ def _op_rename_tag(
     )
     if references:
         touched.append("function")
-    array_updates = _rename_array_elements(con, tag_id, old_name, new_name)
+    array_updates = _rename_array_elements(con, tag_id, full_old_name, new_name)
     if array_updates:
         touched.append("Tags_Array")
 
@@ -1539,14 +1541,25 @@ def _control_row(
 def _tag_row(con: sqlite3.Connection, name: str, index: int) -> dict[str, Any]:
     if not _table_exists(con, "Tags"):
         raise HmiprojPatchError("project has no Tags table")
-    return _fetch_single(
-        con,
-        "SELECT * FROM Tags WHERE Name=? AND Id>0",
-        (name,),
-        index=index,
-        op="tag lookup",
-        target=f"tag {name!r}",
+    cursor = con.execute('SELECT * FROM "Tags" WHERE Id > 0 ORDER BY Id')
+    columns = [description[0] for description in cursor.description or ()]
+    rows = [dict(zip(columns, values)) for values in cursor.fetchall()]
+    matches = match_tag_names(
+        [str(row.get("Name")) for row in rows if row.get("Name") not in (None, "")],
+        name,
     )
+    if not matches:
+        raise HmiprojPatchError(
+            f"ops[{index}] tag lookup: tag {name!r} not found; the project may "
+            "store it under its full name (e.g. 'Application.HMI.<name>')"
+        )
+    if len(matches) > 1:
+        preview = ", ".join(repr(match) for match in matches[:8])
+        raise HmiprojPatchError(
+            f"ops[{index}] tag lookup: tag {name!r} is ambiguous; match the "
+            f"full name: {preview}"
+        )
+    return next(row for row in rows if row.get("Name") == matches[0])
 
 
 def _connection_row(

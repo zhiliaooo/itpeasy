@@ -41,7 +41,7 @@ from itpeasy.backend.file.codec import discover_default_base_project
 from itpeasy.backend.file.append import append_to_hmiproj
 from itpeasy.backend.file.connections import write_connections
 from itpeasy.backend.file.patch import apply_patch_on_connection
-from itpeasy.backend.file.tags import write_tags
+from itpeasy.backend.file.tags import summarize_tags, write_tags
 from itpeasy.dsl.models import ProjectSpec
 from itpeasy.dsl.point_table import (
     merge_point_table_into_spec,
@@ -68,9 +68,22 @@ from .device_templates import resolve_device_template, resolve_device_type
 def inspect_hmiproj(
     project_path: str | Path,
     *,
+    include_tags: bool = True,
+    tag_query: str | None = None,
+    tag_offset: int = 0,
+    tag_limit: int = 200,
     codec: NativeSqliteCodec | None = None,
 ) -> dict[str, Any]:
-    """Read summary metadata and all 5-kind screens from an ``.hmiproj`` file (read-only)."""
+    """Read summary metadata, all 5-kind screens, and the variable list (read-only).
+
+    ``tags`` carries the total positive ``Tags`` count, the ``TagList`` group
+    summary, and a paged name/item window.  ``tag_query`` accepts a short or
+    full variable name (case-insensitive, unambiguous suffix match); matching
+    items always report the project's full name plus ``group_id`` /
+    ``group_name`` so a PLC variable imported as ``Application.HMI.<name>`` is
+    discoverable by its short name.
+    """
+
     path = Path(project_path)
     active_codec = codec if codec is not None else NativeSqliteCodec()
     info = active_codec.read_info(path)
@@ -80,7 +93,32 @@ def inspect_hmiproj(
         device = {"ok": True, **extract_project_device(project)}
     except Exception as exc:  # noqa: BLE001 - device inspection stays non-fatal
         device = {"ok": False, "error": str(exc)}
-    return {
+
+    tags_summary: dict[str, Any] | None = None
+    if include_tags:
+        try:
+            with active_codec.open_working_db(path, write=False) as con:
+                tags_summary = summarize_tags(
+                    con,
+                    query=tag_query,
+                    offset=tag_offset,
+                    limit=tag_limit,
+                )
+        except Exception as exc:  # noqa: BLE001 - info must stay readable
+            tags_summary = {
+                "error": str(exc),
+                "count": 0,
+                "returned": 0,
+                "offset": 0,
+                "limit": tag_limit,
+                "truncated": False,
+                "query": tag_query,
+                "names": [],
+                "items": [],
+                "groups": [],
+            }
+
+    payload: dict[str, Any] = {
         "ok": True,
         "path": str(path),
         "info": info.to_dict(),
@@ -98,6 +136,10 @@ def inspect_hmiproj(
             for s in screens
         ],
     }
+    if tags_summary is not None:
+        payload["tags_count"] = int(tags_summary.get("count", 0) or 0)
+        payload["tags"] = tags_summary
+    return payload
 
 
 def export_hmiproj_spec(
@@ -958,7 +1000,10 @@ def import_plc_point_table(
     dst = Path(out_path)
     with active_codec.open_working_db(src, out=dst, force=bool(force), write=True) as con:
         conn_ids = write_connections(con, parsed.connections) if parsed.connections else None
-        tag_ids = write_tags(con, parsed.tags, connection_ids=conn_ids)
+        tag_notes: list[str] = []
+        tag_ids = write_tags(
+            con, parsed.tags, connection_ids=conn_ids, notes=tag_notes
+        )
         binding_results: list[dict[str, Any]] = []
         if parsed.bindings:
             patch_ops = [
@@ -982,6 +1027,7 @@ def import_plc_point_table(
         "tag_ids": tag_ids,
         "bindings_applied": len(binding_results),
         "binding_results": binding_results,
+        "warnings": tag_notes,
     }
     return attach_warning(payload, itp_warning)
 

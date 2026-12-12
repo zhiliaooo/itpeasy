@@ -24,13 +24,13 @@
 
 ```powershell
 # 方式 A：在线一键安装 / 升级最新版（pip）
-pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.8/itpeasy-0.7.8-py3-none-any.whl
+pip install --upgrade https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.9/itpeasy-0.7.9-py3-none-any.whl
 
 # 方式 B：用 uv 安装为全局命令行工具
-uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.8/itpeasy-0.7.8-py3-none-any.whl
+uv tool install --force https://github.com/zhiliaooo/itpeasy/releases/download/v0.7.9/itpeasy-0.7.9-py3-none-any.whl
 
 # 方式 C：内网/离线电脑（提前下载 .whl 后拷贝安装，无需联网）
-pip install --no-deps .\itpeasy-0.7.8-py3-none-any.whl
+pip install --no-deps .\itpeasy-0.7.9-py3-none-any.whl
 
 # 方式 D：从源码仓库安装（开发者；如需多页工程树 OCR 可加装 ".[ocr]"）
 pip install .
@@ -114,7 +114,7 @@ itpeasy doctor --json
 | `itp_plan_backend` | 按“已打开走剪贴板 / 未打开或新建走文件轨 / 文件轨不满足自动降级剪贴板”自动规划执行后端 |
 | `itp_widget_schema` | 查询 59 类控件的真实 Qt 属性、类型、枚举、信号及上下文崩溃风险标记 |
 | `itp_validate_screen` / `itp_validate_project` | 校验单页 / 多页 Canonical DSL、18 驱动 PLC 地址与目标后端能力矩阵（`backend: "file" \| "clipboard"`） |
-| `itp_hmiproj_info` | 只读查看加密 `.hmiproj` 工程摘要与 5 类画面清单 |
+| `itp_hmiproj_info` | 只读查看加密 `.hmiproj` 工程摘要、5 类画面清单与变量清单（`tags_count` + 分页 `names/items`，含 `group_id`/`group_name`；`tag_query` 支持短名/全名互查） |
 | `itp_hmiproj_export` | 将已有 `.hmiproj` 工程无损导出为标准 DSL JSON（含 PLC 连接/变量/报警类/报警）与 `.provenance.json` |
 | `itp_hmiproj_patch` | 对已有 `.hmiproj` 执行局部无损补丁（控件文本/位置、画面属性、连接 IP、变量与事件绑定），未命中数据逐字节不变 |
 | `itp_hmiproj_append` | **向已有 `.hmiproj` 增量追加普通画面或控件**（旧行逐字节不变、自动 i18n/图片/导航解析/标签绑定，失败不留半成品） |

@@ -85,6 +85,11 @@ _HEADER_ALIASES: dict[str, str] = {
     "cycle": "cycle",
     "周期": "cycle",
     "采集周期": "cycle",
+    "group": "group",
+    "group_id": "group",
+    "group_name": "group",
+    "组": "group",
+    "变量组": "group",
     "length": "length",
     "长度": "length",
     "start_value": "start_value",
@@ -309,6 +314,8 @@ def _parse_csv_text(
             point["length"] = length
         if row.get("cycle"):
             point["cycle"] = str(row["cycle"]).strip()
+        if row.get("group") not in (None, ""):
+            point["group"] = row["group"]
         if row.get("start_value") not in (None, ""):
             point["start_value"] = row["start_value"]
         min_v = _parse_optional_float(row.get("min_value"), f"row {row_index}.min_value")

@@ -54,20 +54,7 @@ from .connections import (
     table_columns,
     table_exists,
 )
-
-#: ``Tags.DataType`` code -> canonical DSL name (Word and Int16 share code 3).
-TAG_DATA_TYPE_BY_CODE: dict[int, str] = {
-    1: "Int8",
-    2: "UInt8",
-    3: "Word",
-    4: "UInt16",
-    5: "Int32",
-    6: "UInt32",
-    7: "Float",
-    8: "Double",
-    9: "Bit",
-    10: "String",
-}
+from .tags import TAG_DATA_TYPE_BY_CODE, tag_group_names
 
 #: ``AlarmClasses.Id`` -> canonical DSL alarm class name.
 ALARM_CLASS_NAME_BY_ID: dict[int, str] = {
@@ -545,6 +532,7 @@ def export_tags(
     if connection_id_to_name is None:
         connection_id_to_name = _id_name_map(con, "Connections")
     cycles = _cycle_names(con)
+    groups = tag_group_names(con)
     tags: list[dict[str, Any]] = []
 
     for row in _fetch_rows(con, "Tags"):
@@ -580,6 +568,15 @@ def export_tags(
                     "connection; skipped"
                 )
                 continue
+
+        group_id = _as_int(_row_get(row, "GroupId"), warnings, f"{label}: GroupId")
+        if group_id is not None and group_id <= 0:
+            group_id = None
+        if group_id is not None and groups and group_id not in groups:
+            warnings.append(
+                f"{label}: GroupId {group_id} is missing from 'TagList'; "
+                "group_name is null"
+            )
 
         address_value = _row_get(row, "Address")
         address: str | None
@@ -653,6 +650,9 @@ def export_tags(
                 "min_value": lower,
                 "max_value": upper,
                 "comment": str(_row_get(row, "Comment") or ""),
+                "group_id": group_id,
+                "group_name": groups.get(group_id) if group_id is not None else None,
+                "group": group_id,
             }
         )
     return tags, warnings

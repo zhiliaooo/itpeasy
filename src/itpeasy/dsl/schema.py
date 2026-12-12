@@ -1117,6 +1117,8 @@ def render_dsl_schema_markdown(
         "- 工业工程数据表（仅离线 `.hmiproj` 文件轨支持）：",
         "  - `connections[]`：全部 **18 个原厂验证 PLC 驱动**（汇川 `h5u`/`easy`/`am600`/`h3u`/`h2u`/`h5u_qlink`/`h5u_qlink_tcp`、`modbus_tcp`/`modbus_rtu`/`modbus`、西门子 `s7_1200`/`s7_1500`/`s7_200_smart`、欧姆龙 `omron_fins`、三菱 `fx3u`/`fx5u`/`fx5u_ascii`/`melsec_q`/`melsec_q_ascii`）",
         "  - `tags[]`：变量表（`Bit`/`Int8`/`UInt8`/`Word`/`Int16`/`UInt16`/`Int32`/`UInt32`/`Float`/`Double`/`String`），**严格按驱动校验寄存器地址**：",
+        "    - `name` 支持短名/全名互查：PLC 导入的全局变量常存为 `Application.HMI.<短名>`，传短名按 `.` 后缀匹配（大小写不敏感），返回/更新都落到完整名，避免重复建行。",
+        "    - `group`（可选）：`TagList` 组名（如 `\"标签变量组_301\"`）或正整数 `TagList.Id`。更新已有变量时省略 `group` 会保留原 `GroupId`；新变量省略时使用项目默认组并记录 note；组不存在时降级到默认组。",
         "    - Modbus TCP/RTU：必须写 `0x N` / `1x N`（Bit）、`3x N[.b]` / `4x N[.b]` / `5x N` / `6x N`（禁止写 `40001`）",
         "    - 汇川 H5U / Easy / H3u / H2u：`D N` / `R N` / `M N` / `X N` / `Y N`（Easy/H5U 八进制 X/Y 传 `address_base: 8`）",
         "    - 汇川 AM600：`MW N` / `MD N` / `MX byte.bit` / `QX byte.bit` / `IX byte.bit`",

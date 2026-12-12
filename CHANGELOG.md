@@ -2,6 +2,17 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.9] - 2026-12-12
+
+### 变量查询修复：短名/全名互查、`info` 变量清单与 `TagList` 组映射
+- **缺陷**：`itp_hmiproj_info` 只返回工程元信息与画面清单，不返回变量表，按变量名排查时必然看不到；PLC 全局变量在 `Tags.Name` 中存为全名 `Application.HMI.<短名>`，而 `patch`/`append`/报警与导出校验按短名精确匹配，导致短名命中 0/30；`write_tags` 还把 `GroupId` 硬编码为 `2`，既不读 `TagList` 也不保留现场分组（如 `标签变量组_301`）。
+- **查询解析**（`backend/file/tags.py`）：新增 `tag_name_matches` / `match_tag_names` / `resolve_tag_name`，大小写不敏感；全名精确优先，短名按 `.` 后缀匹配，短名省略数组下标时也匹配 `name[1]`；同名短名多义时报错并列出候选。`rewrite_tag_refs_in_text` 的 `%1` 引用同步支持短名。
+- **`itp_hmiproj_info` 变量清单**（`app/file_ops.py`、`mcp_server/server.py`）：新增 `include_tags`（默认 `true`）、`tag_query`（短名/全名过滤）、`tag_offset` / `tag_limit`（默认 200，避免万级变量撑大响应）。返回顶层 `tags_count` 与 `tags` 对象：`count`（正数变量总数）、`matched`/`returned`/`truncated`、`names[]`、`items[]`（`name`/`tag_id`/`data_type`/`address`/`group_id`/`group_name`）与 `groups[]`（组名 + 变量数）。读取走只读工作副本，不改源工程。
+- **`TagList` 组映射**：新增 `tag_group_names` / `default_tag_group_id` / `resolve_tag_group_id`；`itp_hmiproj_export` 的 `tags[]` 增加 `group_id`/`group_name`/`group`，组缺失时 `group_name=null` 并告警；`TagSpec` 新增可选 `group`（组名或正整数 `TagList.Id`），点表 CSV/JSON 同步支持“组/变量组”列。
+- **写入保留分组**：`write_tags` 更新时保留原 `GroupId`；`group` 显式指定时按名称/Id 解析；新变量未指定时优先 `TagList.Id=2`，否则第一个正数组，无 `TagList` 时保持 `2`，并通过 `notes` 记录默认组决策；组不存在时降级到默认组并记录。短名写入会更新已有的全名行而不是新建重复行。
+- **短名绑定贯穿**：`patch` 的标签操作（初始值/地址/重命名/控件绑定）与 `append` 的 `tag_bindings`、报警标签解析均接受短名并回落到完整名；`write_tags` 返回同时包含声明名与匹配到的完整名键。
+- **回归测试**：新增 `tests/test_hmiproj_tag_lookup.py` 18 项（短名/全名/大小写/数组/多义、info 清单与分页、`TagList` 组名、导出组字段、写入保留组、显式组、默认组、组缺失降级、无 `TagList` 降级）。全量 `unittest discover` **1,459 项通过、1 项平台跳过、0 失败（84.052s）**。
+
 ## [0.7.8] - 2026-12-11
 
 ### 离线导出补齐控件变量名绑定（`tag`）与未解析告警

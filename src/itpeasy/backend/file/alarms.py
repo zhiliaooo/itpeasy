@@ -114,7 +114,7 @@ def alarm_class_id(con: Any, class_name: str) -> int:
 
 
 def _tag_info_map(con: Any, tag_ids: dict[str, int] | None) -> dict[str, dict[str, Any]]:
-    catalog = tag_catalog(con)
+    catalog = tag_catalog(con, include_aliases=True)
     if tag_ids is None:
         return catalog
     missing = [name for name in tag_ids if name not in catalog]
