@@ -264,6 +264,25 @@ def _normalize_output_project_name(raw: str | None) -> str | None:
     return candidate if candidate.lower().endswith(".hmiproj") else f"{candidate}.hmiproj"
 
 
+def _source_empty_screen_names(
+    path: Path, *, codec: NativeSqliteCodec | None = None
+) -> set[str]:
+    """Names of source-project screens that already carry zero widget rows."""
+
+    if not path.is_file():
+        return set()
+    try:
+        active_codec = codec if codec is not None else NativeSqliteCodec()
+        with active_codec.open_working_db(path, write=False) as con:
+            rows = con.execute(
+                'SELECT sl."Name" FROM "ScreenList" sl WHERE sl."Id" > 0 '
+                'AND NOT EXISTS (SELECT 1 FROM "Screen" s WHERE s."ScreenId" = sl."Id")'
+            ).fetchall()
+        return {str(row[0]) for row in rows if row and row[0]}
+    except Exception:  # noqa: BLE001 - missing/corrupt source fails later in rebuild
+        return set()
+
+
 def _update_project_info_names(project_dir: Path, project_name: str) -> dict[str, Any]:
     """Retarget the copied sample ``projectInfo.xml`` at the new project name."""
 
@@ -446,6 +465,18 @@ def rebuild_hmiproj_spec(
             proj_model = _parse_project_spec_for_gate(raw_spec_dict)
             if proj_model is not None:
                 issues = check_capabilities(proj_model, FILE_BACKEND)
+                if src_path is not None:
+                    source_empty = _source_empty_screen_names(src_path, codec=codec)
+                    if source_empty:
+                        issues = [
+                            issue
+                            for issue in issues
+                            if not (
+                                issue.code == "EMPTY_SCREEN_UNSUPPORTED"
+                                and str(issue.context.get("screen", ""))
+                                in source_empty
+                            )
+                        ]
                 capability_issues = [issue.to_dict() for issue in issues]
                 errors = [issue for issue in issues if issue.severity == "error"]
                 if errors:

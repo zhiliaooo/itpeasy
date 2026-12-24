@@ -48,14 +48,17 @@ description: Design, inspect, validate, and build industrial HMI screens and mul
 前提：`itp_doctor` 返回 `file_backend.ready == true`（若提示缺少 `sqlite3.dll`，按返回的 `recommendations` 引导用户确认 ITP 安装目录或降级走剪贴板轨）。
 
 1. **只读摸底**：调用 `itp_hmiproj_info(project_path)` 查看工程元信息与全部 5 类画面清单（`normal` / `template` / `popup` / `screen_in_screen` / `keyboard`），并读取变量清单（`tags_count` + `tags.names/items`，含 `tag_id`/`data_type`/`address`/`group_id`/`group_name`）。PLC 全局变量通常以全名 `Application.HMI.<短名>` 存储：`tag_query` 传入短名即可按后缀匹配（大小写不敏感），返回匹配到的完整名；大工程用 `tag_offset`/`tag_limit` 分页。
-2. **小范围局部修改（优先使用，零破坏）**：如果只是修改已有工程里的少数控件文本/位置、画面名/背景色、PLC 连接 IP、变量名称/地址/初始值、或控件变量/跳页绑定，**优先调用 `itp_hmiproj_patch(project_path, out_path, ops=[...])`**；未命中的表与控件 100% 逐字节零改动，并自带修改前后 SHA-256 审计。`copy_project_dir` 默认 `true`，会把 `projectInfo.xml`、`logo.*`、`images/fonts/plugins` 等资源一并复制到输出目录，可直接接 `verify(auto_compile=true)`；仅在明确只要裸 `.hmiproj` 时传 `false`。
+   - **`DevXml` 符号库与 `Tags` 表的区别（重要）**：对 `EIPTagsAccess` 等 `*TagsAccess` 符号通讯连接，PLC XML 导入后变量先落在工程目录 `DevXml/<连接Id>.xml` 符号库，尚未进入 `.hmiproj` 的 `Tags` 表（ITP 是在首次绑定控件时才写入）。**`itp_hmiproj_info` 只列已入 `Tags` 表的变量，查不到不代表 PLC 没有该变量，严禁因此让用户回 ITP 手动添加变量**。直接把完整符号名（如 `Application.g_Imp.astAxis[1].xCmdJogFor`，短名有歧义时必须用完整名）传给 `itp_hmiproj_patch` 的 `bind_control_tag` 或 `itp_hmiproj_append` 的 `bindings`/`tag_bindings`，工具会自动从 `DevXml/*.xml` 解析该符号、按对应连接和 `TagsTree` 变量组写入 `Tags` 表并完成绑定。
+2. **小范围局部修改（优先使用，零破坏）**：如果只是修改已有工程里的少数控件文本/位置、删除旧控件、画面名/背景色、PLC 连接 IP、变量名称/地址/初始值、或控件变量/跳页绑定，**优先调用 `itp_hmiproj_patch(project_path, out_path, ops=[...])`**；未命中的表与控件 100% 逐字节零改动，并自带修改前后 SHA-256 审计。`copy_project_dir` 默认 `true`，会把 `projectInfo.xml`、`logo.*`、`images/fonts/plugins` 等资源一并复制到输出目录，可直接接 `verify(auto_compile=true)`；仅在明确只要裸 `.hmiproj` 时传 `false`。
+   - 删除已有控件用 `{"op":"delete_control","screen":"画面名","control":"控件名"}`（同时清理其 ScreenScene i18n 与 function 事件，纳入审计），无需重建整工程，也不必把旧控件移到画布外。
+   - `bind_control_tag` 支持 `write_tag_mode=2|3`（切换/点动）显式切换 `BitButton.writeTagMode`；已有 `writeTagMode=2`（切换型）的 `BitButton` 可直接改绑 Bit 变量，不再被“只允许模式 3”拒绝。
 3. **整工程新建或大改（`ProjectSpec` + 重建）**：
    - 改已有工程先调 `itp_hmiproj_export(project_path, out_spec_path=...)` 导出 `ProjectSpec`（默认自动反读原工程的 `connections`/`tags`/`alarms` 工程数据表）与 `.provenance.json`；
    - `ProjectSpec` 支持完整工程数据表：`connections[]`（全部 **18 个原厂验证 PLC 驱动**：汇川 H5U/Easy/AM600/H3u/H2u/H5uQlink、Modbus TCP/RTU、西门子 S7-1200/1500/S7-200 SMART、欧姆龙 FINS TCP、三菱 FX3U/FX5U/MelSec-Q\L）、`tags[]`（11 类标量，**严格按驱动校验寄存器地址**，如 Modbus 必须用 `4x 1`/`0x 1` 而非 `40001`）、`alarm_classes[]`（定制内置 `Errors`/`Warnings`/`System` 4 态配色与 3 态文案）、`alarms[]`（离散/模拟报警，支持动态 `limit_tag` 与外部 PLC `hmi_ack_tag`/`plc_ack_tag` 确认位）、`images[]`（自定义图片资产，自动入库 `<out_dir>/images/`），并在控件顶层写 `tag: "<变量名>"` 与 `visibility: {"tag": "<变量名>", "min": 1, "max": 1, "inverted": false}` 自动解析 `tagId`；
-   - **CSV/TSV/JSON 点表一键导入**：若现场直接给了 PLC 点表，先调 `itp_import_point_table(source=..., mode="parse"|"merge_spec"|"apply_hmiproj")` 自动校验 18 驱动地址、阻断对只读 PLC 输入区（`1x`/`3x`/`X`/`I`）的误写并批量绑定控件；
+   - **CSV/TSV/JSON 点表一键导入**：若现场直接给了 PLC 点表，先调 `itp_import_point_table(source=..., mode="parse"|"merge_spec"|"apply_hmiproj")` 自动校验 18 驱动地址、阻断对只读 PLC 输入区（`1x`/`3x`/`X`/`I`）的误写并批量绑定控件；`EIPTagsAccess` 等符号标签驱动按变量 `name` 判重（不按 `BOOL`/`LREAL` 等符号地址判重），可一次导入多个同类标签；
    - 先调 `itp_validate_project(project=..., backend="file")`，修正全部 `errors` 与 `capability_issues`，严禁盲目使用 13 类上下文依赖崩溃控件；
    - **选择触摸屏型号**：在 `ProjectSpec` 顶层写 `device_model`（型号名）、可选 `device_type`（ITP 整数）与 `is_rotate`（竖屏）。已注册模板的型号只写 `device_model` 即可；未注册时写 `device_type`。同分辨率不同型号的 `DeviceType` 不同，**不要用分辨率代替型号**；
-   - 调用 `itp_hmiproj_rebuild(spec=..., out_dir=..., source_project=... 或 base_project=...)` 生成安全副本（引擎自动拒绝覆盖源工程与受保护安装目录）。**新建工程**的输出 `.hmiproj` 文件名、元数据 `Name` 与 `projectInfo.xml` 默认使用 `ProjectSpec.project_name`，不再沿用底座/模板文件名；可用 `project_name=<名字>` 显式覆盖。
+   - 调用 `itp_hmiproj_rebuild(spec=..., out_dir=..., source_project=... 或 base_project=...)` 生成安全副本（引擎自动拒绝覆盖源工程与受保护安装目录）。**新建工程**的输出 `.hmiproj` 文件名、元数据 `Name` 与 `projectInfo.xml` 默认使用 `ProjectSpec.project_name`，不再沿用底座/模板文件名；可用 `project_name=<名字>` 显式覆盖。`source_project` 模式下源工程原本就存在的空画面（0 控件）会保留，不再报 `EMPTY_SCREEN_UNSUPPORTED`。
 4. **高级工业子系统与多语言配置（按需）**：
    - **QtScript 脚本预检**：写脚本前先调 `itp_lint_qtscript(source=..., known_tags=...)` 拦截 9 大汇川原厂静默陷阱（`for (var i=...)`、ES6 语法、`Bit === 1` 等）；
    - **子系统读写**：调用 `itp_hmiproj_configure(project_path, action="read"|"write", ...)` 一站式配置 `scripts`/`schedulers`、`data_logs`/`alarm_logs`、`trends`、`recipes`、`mqtt`；
@@ -88,9 +91,9 @@ description: Design, inspect, validate, and build industrial HMI screens and mul
 
 ### 修改已有现场工程（增量追加 / 局部补丁）
 > **任何现场工程改动前必须整目录备份**：复制整个 HMI 项目文件夹（`.hmiproj` + `images/` + `fonts/` + `plugins/` + `projectInfo.xml`），禁止只备份单个 `.hmiproj`。
-1. 先 `itp_hmiproj_info` 或 `itp_hmiproj_export(screen_id=...)` 确认目标画面名、现有控件与标签。
-2. **加画面/加控件**用 `itp_hmiproj_append`（不要用 rebuild 整工程重建）：`action="screen"` 或 `action="widgets"`；旧行逐字节不变，自动写 i18n/图片/导航并支持 `tag_bindings`。
-3. **改已有属性**用 `itp_hmiproj_patch`（文本/位置/绑定/导航）。
+1. 先 `itp_hmiproj_info` 或 `itp_hmiproj_export(screen_id=...)` 确认目标画面名、现有控件与标签；需要删除旧控件时用 `itp_hmiproj_patch` 的 `delete_control`（勿移出画布代替）。
+2. **加画面/加控件**用 `itp_hmiproj_append`（不要用 rebuild 整工程重建）：`action="screen"` 或 `action="widgets"`；旧行逐字节不变，自动写 i18n/图片/导航并支持 `tag_bindings`（`*TagsAccess` 连接下未入 `Tags` 的变量可直接写 `DevXml` 中完整符号名，自动入表并绑定）。
+3. **改已有属性**用 `itp_hmiproj_patch`（文本/位置/删除控件/绑定/导航；`bind_control_tag` 可传 `write_tag_mode=2|3` 切换 `BitButton` 模式，并支持 `Tags` 缺失时自动从 `DevXml` 导入变量）。
 4. 写入前若返回 `itp_open_warning`（目标工程正被 ITP 打开），先调用 `itp_close_itp(project_path=..., save=true)` 保存并关闭 ITP，再重试；返回 `ITP_PROJECT_OPEN` 硬门禁时必须关闭 ITP，或显式传 `acknowledge_itp_open=true`。
 5. 输出是新的 `.hmiproj`；`itp_hmiproj_verify` 验收通过后，关闭 ITP、**备份整个原 HMI 项目文件夹**（`.hmiproj` + `images/` + `fonts/` + `plugins/` + `projectInfo.xml`），再把新 `.hmiproj` 覆盖回原 HMI 目录（`images/`、`fonts/`、`plugins/` 保留原位即可，无需复制到输出目录）。
 

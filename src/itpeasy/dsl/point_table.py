@@ -522,17 +522,11 @@ def parse_point_table(
                     f"external PLC point {tag_spec.name!r} requires a non-empty 'address'"
                 )
             if tag_spec.connection in raw_connection_names:
-                # Raw passthrough connection: the symbolic address (LREAL /
-                # REAL / BOOL / ...) is kept verbatim; only duplicate detection
-                # applies.
-                addr_key = (tag_spec.connection, tag_spec.address)
-                if addr_key in seen_plc_addrs:
-                    raise PointTableError(
-                        f"duplicate PLC address {tag_spec.address!r} on connection "
-                        f"{tag_spec.connection!r} (points {seen_plc_addrs[addr_key]!r} "
-                        f"and {tag_spec.name!r})"
-                    )
-                seen_plc_addrs[addr_key] = tag_spec.name
+                # Raw passthrough connections (e.g. EIPTagsAccess) use symbolic
+                # addresses such as BOOL/LREAL/REAL: every bit tag has address
+                # "BOOL", so uniqueness is enforced by variable name above, not
+                # by the symbolic type token.  Keep the address verbatim.
+                pass
             else:
                 try:
                     norm = validate_and_normalize_plc_address(

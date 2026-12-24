@@ -395,6 +395,117 @@ def _connection_info(
     }
 
 
+def _tag_row_values_from_parts(
+    spec: TagSpec,
+    info: TagTypeInfo,
+    *,
+    length: int,
+    tag_id: int,
+    connection_id: int,
+    driver: str,
+    address: str,
+    is_swap_hl_byte: int,
+    cycle_id: int,
+    group_id: int | None,
+) -> dict[str, Any]:
+    return {
+        "Id": int(tag_id),
+        "Name": spec.name,
+        "ConnectionId": connection_id,
+        "DataType": info.code,
+        "Length": length,
+        "ArrayCount": 1,
+        "Address": address,
+        "AcquisitionCycleId": cycle_id,
+        "AcquisitionMode": 1,
+        "DataLogId": -1,
+        "LoggingCycleId": DEFAULT_ACQUISITION_CYCLE_ID,
+        "LoggingAcquisitionMode": 2,
+        "UpperLimit": _limit_text(spec.max_value),
+        "UpperLimitAlarm": "0#-1",
+        "LowerLimit": _limit_text(spec.min_value),
+        "LowerLimitAlarm": "0#-1",
+        "LinearScaling": 0,
+        "UpperPLCScalingValue": 10,
+        "LowerPLCScalingValue": 0,
+        "UpperHMIScalingValue": 100,
+        "LowerHMIScalingValue": 0,
+        "StartValue": _start_value_text(spec.start_value),
+        "Retain": 1 if spec.retain else 0,
+        "Driver": driver,
+        "GroupId": (
+            int(group_id) if group_id is not None else DEFAULT_TAG_GROUP_ID
+        ),
+        "Comment": spec.comment,
+        "SortId": float(tag_id),
+        "IndexTagId": -1,
+        "IsSwapHLByte": is_swap_hl_byte,
+        "StructId": -1,
+        "EnableOperationRecord": 0,
+    }
+
+
+def _string_length(spec: TagSpec, info: TagTypeInfo) -> int:
+    if info.name == "String" and spec.length is not None:
+        if not 1 <= int(spec.length) <= 256:
+            raise EngineeringDataError(
+                f"tag {spec.name!r}: String length must be in 1..256 "
+                f"(got {spec.length})"
+            )
+        return int(spec.length)
+    return info.length
+
+
+def build_tag_row_values(
+    spec: TagSpec,
+    *,
+    tag_id: int,
+    connection_id: int,
+    driver: str,
+    group_id: int | None = None,
+    cycle_id: int = DEFAULT_ACQUISITION_CYCLE_ID,
+) -> dict[str, Any]:
+    """Build a ``Tags`` row for a pre-resolved external symbolic connection.
+
+    Used by the incremental-append writer, which addresses SQLite through the
+    native bridge and therefore cannot call :func:`write_tags` with a live
+    connection.  Symbolic/host drivers keep ``spec.address`` verbatim.
+    """
+
+    info = tag_type_info(spec.data_type)
+    length = _string_length(spec, info)
+    if not spec.address:
+        raise EngineeringDataError(
+            f"tag {spec.name!r}: external PLC tags require a non-empty 'address'"
+        )
+    address = str(spec.address)
+    is_swap_hl_byte = 0
+    if driver in ALL_PLC_DRIVERS:
+        try:
+            normalized = validate_and_normalize_plc_address(
+                driver,
+                info.name,
+                address,
+                address_base=int(getattr(spec, "address_base", 10)),
+            )
+        except PlcAddressError as exc:
+            raise EngineeringDataError(f"tag {spec.name!r}: {exc}") from exc
+        address = normalized.saved_address
+        is_swap_hl_byte = normalized.is_swap_hl_byte
+    return _tag_row_values_from_parts(
+        spec,
+        info,
+        length=length,
+        tag_id=int(tag_id),
+        connection_id=int(connection_id),
+        driver=driver,
+        address=address,
+        is_swap_hl_byte=is_swap_hl_byte,
+        cycle_id=int(cycle_id),
+        group_id=group_id,
+    )
+
+
 def tag_row_values(
     con: Any,
     spec: TagSpec,
@@ -407,15 +518,7 @@ def tag_row_values(
     """Build the full ``Tags`` row payload for one variable."""
 
     info = tag_type_info(spec.data_type)
-    if info.name == "String" and spec.length is not None:
-        if not 1 <= int(spec.length) <= 256:
-            raise EngineeringDataError(
-                f"tag {spec.name!r}: String length must be in 1..256 "
-                f"(got {spec.length})"
-            )
-        length = int(spec.length)
-    else:
-        length = info.length
+    length = _string_length(spec, info)
 
     is_swap_hl_byte = 0
     if spec.connection:
@@ -451,42 +554,18 @@ def tag_row_values(
         driver = "<Internal tag>"
         address = spec.address or "<No address>"
 
-    values = {
-        "Id": int(tag_id),
-        "Name": spec.name,
-        "ConnectionId": connection_id,
-        "DataType": info.code,
-        "Length": length,
-        "ArrayCount": 1,
-        "Address": address,
-        "AcquisitionCycleId": resolve_cycle_id(con, spec.cycle),
-        "AcquisitionMode": 1,
-        "DataLogId": -1,
-        "LoggingCycleId": DEFAULT_ACQUISITION_CYCLE_ID,
-        "LoggingAcquisitionMode": 2,
-        "UpperLimit": _limit_text(spec.max_value),
-        "UpperLimitAlarm": "0#-1",
-        "LowerLimit": _limit_text(spec.min_value),
-        "LowerLimitAlarm": "0#-1",
-        "LinearScaling": 0,
-        "UpperPLCScalingValue": 10,
-        "LowerPLCScalingValue": 0,
-        "UpperHMIScalingValue": 100,
-        "LowerHMIScalingValue": 0,
-        "StartValue": _start_value_text(spec.start_value),
-        "Retain": 1 if spec.retain else 0,
-        "Driver": driver,
-        "GroupId": (
-            int(group_id) if group_id is not None else DEFAULT_TAG_GROUP_ID
-        ),
-        "Comment": spec.comment,
-        "SortId": float(tag_id),
-        "IndexTagId": -1,
-        "IsSwapHLByte": is_swap_hl_byte,
-        "StructId": -1,
-        "EnableOperationRecord": 0,
-    }
-    return values
+    return _tag_row_values_from_parts(
+        spec,
+        info,
+        length=length,
+        tag_id=int(tag_id),
+        connection_id=connection_id,
+        driver=driver,
+        address=address,
+        is_swap_hl_byte=is_swap_hl_byte,
+        cycle_id=resolve_cycle_id(con, spec.cycle),
+        group_id=group_id,
+    )
 
 
 def write_tags(
@@ -934,6 +1013,62 @@ def rewrite_widget_tag_id(
     return b"".join(new_pieces)
 
 
+def rewrite_widget_int_property(
+    blob: bytes,
+    key: str,
+    value: int,
+    *,
+    qt_major: int = 4,
+) -> bytes:
+    """Return ``blob`` with one existing integer property replaced byte-exactly."""
+
+    if not isinstance(key, str) or not key:
+        raise EngineeringDataError("rewrite_widget_int_property: key must be non-empty")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise EngineeringDataError(
+            f"rewrite_widget_int_property: value must be an integer (got {value!r})"
+        )
+    props = parse_property_stream(blob, qt_major=qt_major)
+    pieces = [encode_property_stream([prop], qt_major=qt_major) for prop in props]
+    if b"".join(pieces) != blob:
+        raise EngineeringDataError(
+            "widget property stream is not byte-exact; refusing to rewrite property"
+        )
+    index = next((i for i, prop in enumerate(props) if prop.key == key), None)
+    if index is None:
+        raise EngineeringDataError(
+            f"widget property {key!r} is not present in the row"
+        )
+    original = props[index]
+    if original.qtype != QVARIANT_INT:
+        raise EngineeringDataError(
+            f"property {key!r} has unexpected qtype {original.qtype}; "
+            "refusing to rewrite"
+        )
+    try:
+        current = int(original.value)
+    except (TypeError, ValueError) as exc:
+        raise EngineeringDataError(
+            f"property {key!r} is not an integer: {original.value!r}"
+        ) from exc
+    if current == value:
+        return blob
+    replacement = WidgetProperty(
+        key=original.key, qtype=original.qtype, is_null=0, value=int(value)
+    )
+    new_piece = encode_property_stream([replacement], qt_major=qt_major)
+    if len(new_piece) != len(pieces[index]):
+        raise EngineeringDataError(
+            f"property {key!r} re-encode changed the property size"
+        )
+    new_pieces = list(pieces)
+    new_pieces[index] = new_piece
+    for position, (before, after) in enumerate(zip(pieces, new_pieces)):
+        if position != index and before != after:
+            raise EngineeringDataError("unmodified property changed during re-encode")
+    return b"".join(new_pieces)
+
+
 def rewrite_tag_refs_in_text(text: str, tag_ids: dict[str, int]) -> str:
     """Rewrite ``(name#id%1...)`` tag references to the declared ids.
 
@@ -966,6 +1101,7 @@ __all__ = [
     "TAG_DATA_TYPE_BY_CODE",
     "TAG_DATA_TYPE_CODES",
     "TagTypeInfo",
+    "build_tag_row_values",
     "default_tag_group_id",
     "ensure_tag_schema",
     "insert_widget_properties",
@@ -975,6 +1111,7 @@ __all__ = [
     "resolve_tag_group_id",
     "resolve_tag_name",
     "rewrite_tag_refs_in_text",
+    "rewrite_widget_int_property",
     "rewrite_widget_tag_id",
     "summarize_tags",
     "tag_catalog",

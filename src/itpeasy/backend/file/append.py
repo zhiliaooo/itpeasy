@@ -20,8 +20,10 @@ pre-existing row byte-for-byte unchanged:
   id alias); non-built-in navigation is written as a ``function`` row exactly
   like the ``--no-source`` rebuild path, while a BitButton built-in switch
   stays the single carrier;
-* bindings resolve names against the project's existing ``Tags.Name`` rows;
-  a missing tag is an error (tags are never created implicitly).
+* bindings resolve names against the project's ``Tags.Name`` rows and, when a
+  binding targets an untracked symbolic tag present in ``DevXml/*.xml`` for a
+  ``*TagsAccess`` connection, that symbol is imported into ``Tags`` first
+  (mirroring InoTouchPad's bind-to-import behaviour).
 
 The resulting project is validated with a row-level SHA-256 audit: for every
 table the base row multiset must be a subset of the output (only additions
@@ -44,6 +46,13 @@ from itpeasy.qt.datastream import parse_property_stream
 
 from .assets import HmiprojAssetError, stage_project_images
 from .codec import NativeSqliteCodec, ensure_write_target_allowed
+from .devxml import (
+    DevXmlConnection,
+    DevXmlError,
+    connection_metadata_from_project,
+    project_tag_groups_from_project,
+    resolve_devxml_tag_spec,
+)
 from .header import is_encrypted
 from .project import (
     HmiprojProject,
@@ -66,7 +75,12 @@ from .serialize import (
     bit_button_nav_target,
     widget_class_and_row_data,
 )
-from .tags import match_tag_names, rewrite_widget_tag_id
+from .tags import (
+    DEFAULT_ACQUISITION_CYCLE_ID,
+    build_tag_row_values,
+    match_tag_names,
+    rewrite_widget_tag_id,
+)
 
 #: Property name under which InoTouchPad keeps a screen's translated name.
 SCREEN_NAME_I18N_PROP = "name"
@@ -519,6 +533,7 @@ def _parse_bindings(
     widget_names: set[str],
     tag_ids: dict[str, int],
     field: str,
+    pending_tag_names: Iterable[str] = (),
 ) -> dict[str, str]:
     """Validate ``[{"widget": name, "tag": name}]`` against the project tags."""
 
@@ -526,6 +541,7 @@ def _parse_bindings(
         return {}
     if not isinstance(raw, list):
         raise HmiprojAppendError(f"{field} must be a list of {{widget, tag}} objects")
+    pending_names = list(pending_tag_names)
     bindings: dict[str, str] = {}
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
@@ -558,12 +574,22 @@ def _parse_bindings(
                     f"full name: {preview}"
                 )
             else:
-                raise HmiprojAppendError(
-                    f"{field}[{index}] references tag {tag_name!r}, which does not "
-                    "exist in the project's Tags table (tags are never created "
-                    "implicitly; add the tag first). Short names also match the "
-                    "full 'Application.HMI.<name>' form."
-                )
+                pending_matches = match_tag_names(pending_names, tag_name)
+                if len(pending_matches) == 1:
+                    tag_name = pending_matches[0]
+                elif len(pending_matches) > 1:
+                    preview = ", ".join(repr(match) for match in pending_matches[:8])
+                    raise HmiprojAppendError(
+                        f"{field}[{index}] DevXml symbol {tag_name!r} is ambiguous; "
+                        f"match the full name: {preview}"
+                    )
+                else:
+                    raise HmiprojAppendError(
+                        f"{field}[{index}] references tag {tag_name!r}, which does "
+                        "not exist in the project's Tags table or DevXml symbol "
+                        "library. Short names also match the full "
+                        "'Application.HMI.<name>' form."
+                    )
         previous = bindings.get(widget_name)
         if previous is not None and previous != tag_name:
             raise HmiprojAppendError(
@@ -572,6 +598,136 @@ def _parse_bindings(
             )
         bindings[widget_name] = tag_name
     return bindings
+
+
+def _sql_literal(value: Any) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(int(value))
+    if isinstance(value, float):
+        return repr(float(value))
+    if isinstance(value, str):
+        return f"CAST(x'{value.encode('utf-8').hex()}' AS TEXT)"
+    raise HmiprojAppendError(f"cannot render SQL value {value!r}")
+
+
+def _resolve_pending_devxml_bindings(
+    project: HmiprojProject,
+    project_dir: Path,
+    raw_bindings: Any,
+    tag_ids: dict[str, int],
+) -> tuple[dict[str, Any], tuple[list[DevXmlConnection], dict[int, str]] | None]:
+    if not isinstance(raw_bindings, list):
+        return {}, None
+    if not (Path(project_dir) / "DevXml").is_dir():
+        return {}, None
+    queries: list[str] = []
+    for item in raw_bindings:
+        if not isinstance(item, dict):
+            continue
+        raw_tag = item.get("tag")
+        if not isinstance(raw_tag, str) or not raw_tag.strip():
+            continue
+        query = raw_tag.strip()
+        if query in tag_ids or match_tag_names(tag_ids, query):
+            continue
+        if query not in queries:
+            queries.append(query)
+    if not queries:
+        return {}, None
+    try:
+        connections = connection_metadata_from_project(project)
+        tag_groups = project_tag_groups_from_project(project)
+    except Exception as exc:  # noqa: BLE001 - failure is surfaced clearly
+        raise HmiprojAppendError(f"cannot read project connections for DevXml: {exc}") from exc
+    pending: dict[str, Any] = {}
+    for query in queries:
+        try:
+            spec = resolve_devxml_tag_spec(
+                connections, tag_groups, Path(project_dir), query
+            )
+        except DevXmlError as exc:
+            raise HmiprojAppendError(f"tag binding: {exc}") from exc
+        if spec is not None:
+            pending[spec.name] = spec
+    if not pending:
+        return {}, (connections, tag_groups)
+    return pending, (connections, tag_groups)
+
+
+def _write_pending_devxml_tags(
+    project: HmiprojProject,
+    pending: dict[str, Any],
+    *,
+    metadata: tuple[list[DevXmlConnection], dict[int, str]],
+) -> dict[str, int]:
+    if not pending:
+        return {}
+    connections, tag_groups = metadata
+    by_name = {connection.name: connection for connection in connections}
+    columns = {
+        str(row[1])
+        for row in project._query('PRAGMA table_info("Tags")')
+        if len(row) > 1 and row[1]
+    }
+    if not columns:
+        raise HmiprojAppendError("project has no 'Tags' table to import DevXml symbols")
+    max_rows = project._query(
+        'SELECT COALESCE(MAX("Id"), 0) FROM "Tags" WHERE "Id" > 0'
+    )
+    max_id = 0
+    if max_rows and max_rows[0] and max_rows[0][0] not in (None, ""):
+        try:
+            max_id = int(str(max_rows[0][0]))
+        except ValueError:
+            max_id = 0
+    next_id = max(max_id + 1, 1)
+    statements: list[str] = []
+    imported_ids: dict[str, int] = {}
+    default_group = (
+        2
+        if 2 in tag_groups
+        else (min((gid for gid in tag_groups if gid > 0), default=2))
+    )
+    for spec in pending.values():
+        connection = by_name.get(str(spec.connection or ""))
+        if connection is None:
+            raise HmiprojAppendError(
+                f"DevXml symbol {spec.name!r} references unknown connection "
+                f"{spec.connection!r}"
+            )
+        group_id = (
+            int(spec.group)
+            if isinstance(spec.group, int) and not isinstance(spec.group, bool)
+            and int(spec.group) > 0
+            else default_group
+        )
+        try:
+            values = build_tag_row_values(
+                spec,
+                tag_id=next_id,
+                connection_id=connection.id,
+                driver=connection.driver,
+                group_id=group_id,
+                cycle_id=DEFAULT_ACQUISITION_CYCLE_ID,
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced as append failure
+            raise HmiprojAppendError(
+                f"cannot build Tags row for DevXml symbol {spec.name!r}: {exc}"
+            ) from exc
+        usable = {key: value for key, value in values.items() if key in columns}
+        names_sql = ", ".join(_quote_identifier(key) for key in usable)
+        values_sql = ", ".join(_sql_literal(value) for value in usable.values())
+        statements.append(
+            f'INSERT INTO "Tags" ({names_sql}) VALUES ({values_sql})'
+        )
+        imported_ids[spec.name] = next_id
+        next_id += 1
+    project._execute_write(["BEGIN", *statements, "COMMIT"])
+    return imported_ids
 
 
 def _resolve_target_screen(
@@ -1079,6 +1235,8 @@ def append_to_hmiproj(
     screen_targets, popup_targets, screen_id_map, name_to_id = _navigation_maps(records)
 
     warnings: list[str] = []
+    pending_tags: dict[str, Any] = {}
+    devxml_metadata: tuple[list[DevXmlConnection], dict[int, str]] | None = None
     if mode == "screen":
         if screen is None:
             raise HmiprojAppendError("action='screen' requires 'screen'")
@@ -1090,6 +1248,9 @@ def append_to_hmiproj(
         screen_widgets = _validate_widget_dicts(
             (screen or {}).get("widgets"), expected="screen.widgets"
         )
+        pending_tags, devxml_metadata = _resolve_pending_devxml_bindings(
+            source, base.parent, tag_bindings, tag_ids
+        )
         _parse_bindings(
             tag_bindings,
             widget_names={
@@ -1099,6 +1260,7 @@ def append_to_hmiproj(
             },
             tag_ids=tag_ids,
             field="tag_bindings",
+            pending_tag_names=pending_tags,
         )
     else:
         if screen is not None:
@@ -1109,6 +1271,9 @@ def append_to_hmiproj(
             raise HmiprojAppendError("'widgets' must be a non-empty list")
         if tag_bindings is not None and bindings is None:
             bindings = tag_bindings
+        pending_tags, devxml_metadata = _resolve_pending_devxml_bindings(
+            source, base.parent, bindings, tag_ids
+        )
         _parse_bindings(
             bindings,
             widget_names={
@@ -1118,6 +1283,7 @@ def append_to_hmiproj(
             },
             tag_ids=tag_ids,
             field="bindings",
+            pending_tag_names=pending_tags,
         )
 
     staging, out_project = _stage_project(
@@ -1125,6 +1291,16 @@ def append_to_hmiproj(
     )
     try:
         project = HmiprojProject(codec=active_codec, path=out_project, qt_major=4)
+        imported_tag_ids: dict[str, int] = {}
+        if pending_tags and devxml_metadata is not None:
+            imported_tag_ids = _write_pending_devxml_tags(
+                project, pending_tags, metadata=devxml_metadata
+            )
+            tag_ids.update(imported_tag_ids)
+            warnings.append(
+                f"auto-imported {len(imported_tag_ids)} tag(s) from DevXml: "
+                + ", ".join(sorted(imported_tag_ids))
+            )
         if mode == "screen":
             assert screen is not None
             asset_spec = {"screens": [screen]}
@@ -1191,6 +1367,7 @@ def append_to_hmiproj(
         "project_name": Path(output_name).stem,
         **details,
         "images_staged": staged_images,
+        "tags_imported": sorted(imported_tag_ids),
         "warnings": warnings,
         "audit": audit,
     }

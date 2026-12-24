@@ -20,14 +20,15 @@ audit passes).
 
 Supported operations (canonical snake_case, with common camelCase aliases):
 
-``set_control_text``, ``move_control``, ``rename_screen``,
-``set_connection_ip``, ``set_tag_start_value``, ``update_tag_address``,
-``rename_tag``, ``bind_control_tag``, ``bind_screen_navigation``,
-``set_screen_bg_color``.
+``set_control_text``, ``move_control``, ``delete_control``,
+``rename_screen``, ``set_connection_ip``, ``set_tag_start_value``,
+``update_tag_address``, ``rename_tag``, ``bind_control_tag``,
+``bind_screen_navigation``, ``set_screen_bg_color``.
 """
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import os
@@ -43,6 +44,7 @@ from itpeasy.qt.datastream import (
     QBrushValue,
     QColorValue,
     WidgetProperty,
+    encode_property_stream,
     parse_property_stream,
     read_qstring,
     read_qvariant,
@@ -55,6 +57,7 @@ from .codec import (
     ensure_write_target_allowed,
 )
 from .connections import EngineeringDataError
+from .devxml import DevXmlError, ensure_devxml_tag
 from .project.components import rewrite_screen_property, rewrite_widget_position
 from .project.errors import HmiprojProjectError
 from .serialize import (
@@ -67,6 +70,7 @@ from .tags import (
     QVARIANT_INT,
     insert_widget_properties,
     match_tag_names,
+    rewrite_widget_int_property,
     rewrite_widget_tag_id,
 )
 
@@ -232,10 +236,19 @@ class PatchResult:
 @dataclass(slots=True)
 class _OpOutcome:
     """Internal outcome: public result plus the Screen rows the op was allowed
-    to touch (the byte-level audit uses this allow-list)."""
+    to touch/remove (the byte-level audit uses this allow-list)."""
 
     result: PatchOpResult
     screen_ids: tuple[int, ...] = ()
+    removed_screen_ids: tuple[int, ...] = ()
+
+
+#: Project directory of the active :func:`apply_hmiproj_patch` call.  Bind
+#: operations use it to resolve DevXml symbols when ``Tags`` does not carry the
+#: variable yet; ``apply_patch_on_connection`` has no project directory.
+_ACTIVE_PROJECT_DIR: ContextVar[Path | None] = ContextVar(
+    "itpeasy_patch_project_dir", default=None
+)
 
 
 @dataclass(slots=True)
@@ -256,6 +269,8 @@ _OP_ALIASES: dict[str, str] = {
     "setControlText": "set_control_text",
     "move_control": "move_control",
     "moveControl": "move_control",
+    "delete_control": "delete_control",
+    "deleteControl": "delete_control",
     "rename_screen": "rename_screen",
     "renameScreen": "rename_screen",
     "set_connection_ip": "set_connection_ip",
@@ -281,6 +296,7 @@ _OP_FIELDS: dict[str, frozenset[str]] = {
     "move_control": frozenset(
         {"screen", "control", "x", "y", "dx", "dy"}
     ),
+    "delete_control": frozenset({"screen", "control"}),
     "rename_screen": frozenset({"screen", "new_name"}),
     "set_connection_ip": frozenset({"connection", "ip"}),
     "set_tag_start_value": frozenset({"tag", "start_value"}),
@@ -288,7 +304,9 @@ _OP_FIELDS: dict[str, frozenset[str]] = {
         {"tag", "address", "cycle_id", "comment"}
     ),
     "rename_tag": frozenset({"tag", "new_name"}),
-    "bind_control_tag": frozenset({"screen", "control", "tag"}),
+    "bind_control_tag": frozenset(
+        {"screen", "control", "tag", "write_tag_mode"}
+    ),
     "bind_screen_navigation": frozenset(
         {"screen", "control", "target_screen", "trigger"}
     ),
@@ -315,7 +333,11 @@ _OP_FIELD_ALIASES: dict[str, dict[str, str]] = {
         "newName": "new_name",
         "tagName": "tag",
     },
-    "bind_control_tag": {"tagName": "tag"},
+    "bind_control_tag": {
+        "tagName": "tag",
+        "writeTagMode": "write_tag_mode",
+        "mode": "write_tag_mode",
+    },
     "bind_screen_navigation": {
         "destination": "target_screen",
         "targetScreen": "target_screen",
@@ -523,7 +545,11 @@ def apply_hmiproj_patch(
             # flow opened (and decrypted) the source three times just to take
             # this "before" snapshot.
             before = _snapshot(con)
-            outcomes = _execute_ops(con, normalized)
+            context_token = _ACTIVE_PROJECT_DIR.set(src_path.parent)
+            try:
+                outcomes = _execute_ops(con, normalized)
+            finally:
+                _ACTIVE_PROJECT_DIR.reset(context_token)
             expected = _snapshot(con)
 
         with codec.open_working_db(staged, write=False) as con:
@@ -586,6 +612,7 @@ def _outcome(
     touched_tables: Sequence[str] = (),
     changed: bool = False,
     screen_ids: Sequence[int] = (),
+    removed_screen_ids: Sequence[int] = (),
 ) -> _OpOutcome:
     return _OpOutcome(
         result=PatchOpResult(
@@ -597,6 +624,9 @@ def _outcome(
             changed=changed,
         ),
         screen_ids=tuple(int(item) for item in screen_ids) if changed else (),
+        removed_screen_ids=(
+            tuple(int(item) for item in removed_screen_ids) if changed else ()
+        ),
     )
 
 
@@ -762,6 +792,116 @@ def _op_move_control(
         changed=changed,
         screen_ids=(control_id,) if changed else (),
     )
+
+
+@_handler("delete_control")
+def _op_delete_control(
+    con: sqlite3.Connection, index: int, op: dict[str, Any]
+) -> _OpOutcome:
+    screen_name = _require_identifier(op, "screen", index)
+    control_name = _require_identifier(op, "control", index)
+
+    screen = _screen_row(con, screen_name, index)
+    screen_id = int(screen["Id"])
+    control = _control_row(con, screen_id, control_name, index)
+    control_id = int(control["Id"])
+    target = f"{screen_name}/{control_name}"
+
+    modified_group_ids: list[int] = []
+    if _table_exists(con, "Screen"):
+        group_rows = con.execute(
+            'SELECT "Id", "Data" FROM "Screen" WHERE "ScreenId"=? AND "ClassName"=\'Group\' '
+            "AND \"Id\"<>? ORDER BY \"Id\"",
+            (screen_id, control_id),
+        ).fetchall()
+        for group_id, group_data in group_rows:
+            if group_data is None:
+                continue
+            old_blob = bytes(group_data)
+            new_blob = _remove_group_child_id(old_blob, control_id, target)
+            if new_blob != old_blob:
+                con.execute(
+                    'UPDATE "Screen" SET "Data"=? WHERE "Id"=?',
+                    (new_blob, int(group_id)),
+                )
+                modified_group_ids.append(int(group_id))
+
+    deleted_i18n = 0
+    if _table_exists(con, "i18n"):
+        cursor = con.execute(
+            "DELETE FROM i18n WHERE ClassName='ScreenScene' AND RefId=?",
+            (str(control_id),),
+        )
+        deleted_i18n = int(cursor.rowcount or 0)
+
+    deleted_events = 0
+    if _table_exists(con, "function"):
+        cursor = con.execute(
+            "DELETE FROM function WHERE TableId=? AND Sender=?",
+            (screen_id, control_id),
+        )
+        deleted_events = int(cursor.rowcount or 0)
+
+    con.execute('DELETE FROM "Screen" WHERE "Id"=?', (control_id,))
+    touched = ["Screen"]
+    if deleted_i18n:
+        touched.append("i18n")
+    if deleted_events:
+        touched.append("function")
+    return _outcome(
+        index=index,
+        op=op["op"],
+        target=target,
+        summary=(
+            f"deleted control (Screen.Id={control_id}, "
+            f"{deleted_events} event row(s), {deleted_i18n} i18n row(s))"
+        ),
+        touched_tables=touched,
+        changed=True,
+        screen_ids=modified_group_ids,
+        removed_screen_ids=(control_id,),
+    )
+
+
+def _remove_group_child_id(blob: bytes, widget_id: int, target: str) -> bytes:
+    """Remove ``widget_id`` from a Group's ``childIds`` byte-exactly."""
+
+    try:
+        properties = parse_property_stream(blob, qt_major=4)
+    except Exception as exc:  # noqa: BLE001 - corrupt group row must fail closed
+        raise HmiprojPatchError(
+            f"{target}: Group property stream cannot be parsed: {exc}"
+        ) from exc
+    index = next(
+        (i for i, prop in enumerate(properties) if prop.key == "childIds"), None
+    )
+    if index is None:
+        return blob
+    original = properties[index]
+    if not isinstance(original.value, str):
+        raise HmiprojPatchError(
+            f"{target}: Group childIds is not text: {original.value!r}"
+        )
+    parts = [part.strip() for part in original.value.split(",") if part.strip()]
+    if str(int(widget_id)) not in parts:
+        return blob
+    kept = [part for part in parts if part != str(int(widget_id))]
+    trailing = original.value.endswith(",")
+    new_value = ",".join(kept) + ("," if trailing and kept else "")
+    try:
+        pieces = [encode_property_stream([prop], qt_major=4) for prop in properties]
+    except Exception as exc:  # noqa: BLE001
+        raise HmiprojPatchError(f"{target}: Group re-encode failed: {exc}") from exc
+    if b"".join(pieces) != blob:
+        raise HmiprojPatchError(
+            f"{target}: Group property stream is not byte-exact; refusing to rewrite childIds"
+        )
+    replacement = WidgetProperty(
+        key=original.key, qtype=original.qtype, is_null=0, value=new_value
+    )
+    new_pieces = list(pieces)
+    new_pieces[index] = encode_property_stream([replacement], qt_major=4)
+    return b"".join(new_pieces)
 
 
 @_handler("rename_screen")
@@ -1104,7 +1244,23 @@ def _op_bind_control_tag(
         raise HmiprojPatchError(
             f"ops[{index}] bind_control_tag: control {control_name!r} has no class"
         )
-    tag = _tag_row(con, tag_name, index)
+    tag_imported = False
+    try:
+        tag = _tag_row(con, tag_name, index)
+    except HmiprojPatchError:
+        project_dir = _ACTIVE_PROJECT_DIR.get()
+        if project_dir is None or not (project_dir / "DevXml").is_dir():
+            raise
+        try:
+            imported = ensure_devxml_tag(con, project_dir, tag_name)
+        except DevXmlError as exc:
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: {exc}"
+            ) from exc
+        if imported is None:
+            raise
+        tag = _tag_row(con, imported.name, index)
+        tag_imported = True
     tag_id = int(tag["Id"])
     data_type = tag.get("DataType")
     array_count = tag.get("ArrayCount", 1)
@@ -1119,6 +1275,23 @@ def _op_bind_control_tag(
         )
     target = f"{screen_name}/{control_name}"
 
+    requested_mode = op.get("write_tag_mode")
+    if requested_mode is not None:
+        if (
+            isinstance(requested_mode, bool)
+            or not isinstance(requested_mode, int)
+            or requested_mode not in (2, 3)
+        ):
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: 'write_tag_mode' must be 2 "
+                f"(toggle) or 3 (momentary); got {requested_mode!r}"
+            )
+        if class_name != "BitButton":
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: 'write_tag_mode' is only "
+                f"supported for BitButton (got {class_name})"
+            )
+
     blob = control.get("Data")
     if blob is None:
         raise HmiprojPatchError(
@@ -1126,7 +1299,9 @@ def _op_bind_control_tag(
         )
     blob = bytes(blob)
     properties = _parse_widget_blob(blob, target)
-    allowed = _control_tag_types(class_name, properties)
+    allowed = _control_tag_types(
+        class_name, properties, mode_override=requested_mode
+    )
     if allowed is None:
         raise HmiprojPatchError(
             f"ops[{index}] bind_control_tag: {class_name} main-tag binding is "
@@ -1146,31 +1321,60 @@ def _op_bind_control_tag(
     write_tag_mode = next(
         (prop for prop in properties if prop.key == "writeTagMode"), None
     )
+    current_mode = write_tag_mode.value if write_tag_mode is not None else None
     auto_properties: list[WidgetProperty] = []
-    if class_name == "BitButton" and data_type == TAG_TYPE_BIT:
-        if write_tag_mode is None:
-            # ITP writes a bit tag from a momentary button (mode 3).  A
-            # clipboard-pasted row can miss both carrier properties, so add
-            # them instead of forcing the user to edit the property stream.
-            # ``animated`` is only inserted when the row does not carry it
-            # already, so the stream never holds a duplicate key.
-            auto_properties = [
-                WidgetProperty("writeTagMode", QVARIANT_INT, 0, 3),
-            ]
-            if not any(prop.key == "animated" for prop in properties):
-                auto_properties.append(
-                    WidgetProperty("animated", QVARIANT_BOOL, 0, True)
-                )
-        elif (
-            isinstance(write_tag_mode.value, bool)
-            or not isinstance(write_tag_mode.value, int)
-            or write_tag_mode.value != 3
+    mode_override: int | None = None
+    mode_note = ""
+    if class_name == "BitButton":
+        if write_tag_mode is not None and (
+            isinstance(current_mode, bool) or not isinstance(current_mode, int)
         ):
             raise HmiprojPatchError(
-                f"ops[{index}] bind_control_tag: control {target!r} can only "
-                f"bind a Bit tag with writeTagMode 3, but the row stores "
-                f"{write_tag_mode.value!r}; refusing to rewrite the button mode"
+                f"ops[{index}] bind_control_tag: control {target!r} "
+                f"'writeTagMode' has non-integer value {current_mode!r}"
             )
+        if requested_mode is not None:
+            target_mode: int | None = requested_mode
+        elif data_type == TAG_TYPE_BIT:
+            if write_tag_mode is None:
+                # ITP writes a bit tag from a momentary button (mode 3).  A
+                # clipboard-pasted row can miss both carrier properties, so add
+                # them instead of forcing the user to edit the property stream.
+                # ``animated`` is only inserted when the row does not carry it
+                # already, so the stream never holds a duplicate key.
+                target_mode = 3
+            elif current_mode in (2, 3):
+                target_mode = int(current_mode)
+            else:
+                raise HmiprojPatchError(
+                    f"ops[{index}] bind_control_tag: control {target!r} can only "
+                    "bind a Bit tag with writeTagMode 2 or 3, but the row stores "
+                    f"{current_mode!r}; pass an explicit write_tag_mode to "
+                    "switch the button mode"
+                )
+        else:
+            target_mode = None
+        if target_mode is not None:
+            if write_tag_mode is None and (
+                requested_mode is not None or data_type == TAG_TYPE_BIT
+            ):
+                auto_properties.append(
+                    WidgetProperty("writeTagMode", QVARIANT_INT, 0, target_mode)
+                )
+                mode_note = f"added writeTagMode={target_mode}"
+                if target_mode == 3 and not any(
+                    prop.key == "animated" for prop in properties
+                ):
+                    auto_properties.append(
+                        WidgetProperty("animated", QVARIANT_BOOL, 0, True)
+                    )
+            elif (
+                requested_mode is not None
+                and write_tag_mode is not None
+                and current_mode != requested_mode
+            ):
+                mode_override = int(requested_mode)
+                mode_note = f"writeTagMode {current_mode} -> {requested_mode}"
 
     tag_id_prop = next(
         (prop for prop in properties if prop.key == "tagId"), None
@@ -1206,6 +1410,15 @@ def _op_bind_control_tag(
             raise HmiprojPatchError(
                 f"ops[{index}] bind_control_tag: {exc}"
             ) from exc
+    if mode_override is not None:
+        try:
+            working_blob = rewrite_widget_int_property(
+                working_blob, "writeTagMode", mode_override, qt_major=4
+            )
+        except EngineeringDataError as exc:
+            raise HmiprojPatchError(
+                f"ops[{index}] bind_control_tag: {exc}"
+            ) from exc
 
     try:
         new_blob = rewrite_widget_tag_id(working_blob, tag_id, qt_major=4)
@@ -1213,8 +1426,8 @@ def _op_bind_control_tag(
         raise HmiprojPatchError(
             f"ops[{index}] bind_control_tag: {exc}"
         ) from exc
-    changed = new_blob != blob
-    if changed:
+    screen_changed = new_blob != blob
+    if screen_changed:
         con.execute("UPDATE Screen SET Data=? WHERE Id=?", (new_blob, control_id))
     if inserted_tag_id:
         summary = (
@@ -1224,16 +1437,24 @@ def _op_bind_control_tag(
         summary = (
             f"tagId {old_tag_id!r} -> {tag_id} ({class_name} <- {tag_name!r})"
         )
-    if auto_properties:
-        summary += " (added writeTagMode=3, animated=True)"
+    if mode_note:
+        summary += f" ({mode_note})"
+    if tag_imported:
+        summary += " (auto-imported from DevXml)"
+    changed = screen_changed or tag_imported
+    touched: list[str] = []
+    if screen_changed:
+        touched.append("Screen")
+    if tag_imported:
+        touched.append("Tags")
     return _outcome(
         index=index,
         op=op["op"],
         target=target,
         summary=summary,
-        touched_tables=("Screen",) if changed else (),
+        touched_tables=touched,
         changed=changed,
-        screen_ids=(control_id,) if changed else (),
+        screen_ids=(control_id,) if screen_changed else (),
     )
 
 
@@ -1627,7 +1848,10 @@ def _parse_widget_blob(
 
 
 def _control_tag_types(
-    class_name: str, properties: Sequence[Any]
+    class_name: str,
+    properties: Sequence[Any],
+    *,
+    mode_override: int | None = None,
 ) -> frozenset[int] | None:
     allowed = CONTROL_TAG_TYPES.get(class_name)
     if class_name == "BitButton":
@@ -1635,6 +1859,8 @@ def _control_tag_types(
             (prop.value for prop in properties if prop.key == "writeTagMode"),
             None,
         )
+        if mode_override is not None:
+            mode = mode_override
         if mode == 3:
             return _BIT_TAG_TYPES
     return allowed
@@ -1939,9 +2165,11 @@ def _audit(
 
     allowed_tables = {"sqlite_sequence", "TableTrigger"}
     expected_screens: set[int] = set()
+    expected_removed_screens: set[int] = set()
     for outcome in outcomes:
         allowed_tables.update(outcome.result.touched_tables)
         expected_screens.update(outcome.screen_ids)
+        expected_removed_screens.update(outcome.removed_screen_ids)
 
     unexpected_tables = [
         name for name in changed_tables if name not in allowed_tables
@@ -1952,6 +2180,11 @@ def _audit(
     expected_ids = set(expected.screen_hashes)
     added_screens = sorted(after_ids - before_ids)
     removed_screens = sorted(before_ids - after_ids)
+    unexpected_removed_screens = sorted(
+        screen_id
+        for screen_id in removed_screens
+        if screen_id not in expected_removed_screens
+    )
     readback_screen_mismatch = sorted(
         screen_id
         for screen_id in expected_ids | after_ids
@@ -1977,7 +2210,7 @@ def _audit(
         readback_table_mismatch
         or unexpected_tables
         or added_screens
-        or removed_screens
+        or unexpected_removed_screens
         or readback_screen_mismatch
         or unexpected_screens
     )

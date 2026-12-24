@@ -1037,9 +1037,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Apply non-destructive surgical patch operations to an existing encrypted .hmiproj copy "
             "(untouched tables and untouched controls stay 100% byte-identical, verified by before/after SHA-256 audit). "
-            "Supported ops: set_control_text, move_control, rename_screen, set_connection_ip, "
+            "Supported ops: set_control_text, move_control, delete_control, rename_screen, set_connection_ip, "
             "set_tag_start_value, update_tag_address, rename_tag, bind_control_tag, "
-            "bind_screen_navigation, set_screen_bg_color."
+            "bind_screen_navigation, set_screen_bg_color. "
+            "delete_control removes one widget row plus its ScreenScene i18n/function rows. "
+            "bind_control_tag accepts optional write_tag_mode=2|3 (toggle/momentary) for BitButton and "
+            "auto-imports a missing variable from DevXml/*.xml for *TagsAccess connections."
         ),
         "inputSchema": {
             "type": "object",
@@ -1058,6 +1061,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                                 "enum": [
                                     "set_control_text",
                                     "move_control",
+                                    "delete_control",
                                     "rename_screen",
                                     "set_connection_ip",
                                     "set_tag_start_value",
@@ -1100,7 +1104,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "action='screen' creates one normal screen (widgets + i18n + images); "
             "action='widgets' appends widgets to an existing screen. Navigation targets resolve "
             "by existing screen name/id; tag bindings resolve against existing Tags.Name rows and "
-            "never create tags. Popups/templates/screen-in-screens/keyboards are not supported."
+            "auto-import missing symbolic tags from DevXml/*.xml for *TagsAccess connections. "
+            "Popups/templates/screen-in-screens/keyboards are not supported."
         ),
         "inputSchema": {
             "type": "object",
@@ -1322,7 +1327,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Parse and strictly validate a CSV, TSV, or JSON PLC point table across all 18 verified vendor "
             "drivers (enforcing per-driver register address syntax, read-only PLC input protection for "
-            "command/setpoint roles, and duplicate address checks). Supports mode='parse' (emit DSL JSON), "
+            "command/setpoint roles, and duplicate address checks). Symbolic *TagsAccess connections "
+            "deduplicate by variable name instead of symbolic type address (BOOL/LREAL/...). Supports mode='parse' (emit DSL JSON), "
             "mode='merge_spec' (merge into ProjectSpec and validate), or mode='apply_hmiproj' "
             "(write Connections/Tags/widget tag bindings into an encrypted .hmiproj copy)."
         ),

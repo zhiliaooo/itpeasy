@@ -2,6 +2,18 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.10] - 2026-12-24
+
+### `DevXml` 符号库自动导入、控件删除与符号点表修复
+- **`DevXml` 符号库解析**（新增 `backend/file/devxml.py`）：解析工程目录 `DevXml/<连接Id>.xml` 的 CODESYS 风格符号 XML（基础类型、数组、结构体叶子），按符号名解析为 `TagSpec`，并从连接 `Connections.TagsTree` 读取对应变量组。面向 `EIPTagsAccess` / `*TagsAccess` 符号通讯连接——PLC XML 导入后变量先落在符号库、首次绑定控件才会写入 `Tags` 表，`itp_hmiproj_info` 因此查不到。
+- **`patch` 与 `append` 自动入表绑定**（`backend/file/patch.py`、`backend/file/append.py`）：`bind_control_tag` 与 `append` 的 `bindings`/`tag_bindings` 在 `Tags` 表缺失时自动从 `DevXml` 解析完整符号名、写入 `Tags` 行（新增 `tags.build_tag_row_values` 构造行值）并完成控件绑定；短名有歧义时要求完整名。`itp_hmiproj_append` 不再限制为“从不创建变量”（仅 `*TagsAccess` 符号连接生效）。
+- **`delete_control` 局部删除控件**（`backend/file/patch.py`）：新增 op `{"op":"delete_control","screen":...,"control":...}`，删除单个控件行并同步清理其 ScreenScene i18n 与 function 事件、Group `childIds` 引用，纳入修改前后 SHA-256 审计，无需重建整工程或把旧控件移出画布。
+- **`bind_control_tag` 支持 `write_tag_mode`**：可显式传 `write_tag_mode=2|3` 切换 `BitButton.writeTagMode`（切换型/点动型）；已是 `writeTagMode=2` 的切换型按钮可直接改绑 Bit 变量，不再被“只允许模式 3”拒绝；未显式切换时导航模式仍按原规则拒绝。
+- **符号点表按变量名判重**（`dsl/point_table.py`）：`EIPTagsAccess` 等符号标签驱动的地址是 `BOOL`/`LREAL` 等类型符号，同一类型多变量不再被判为重复地址；唯一性按变量 `name` 校验，`mode="apply_hmiproj"` 可一次写入多个同类符号变量。
+- **重建保留源工程空画面**（`app/file_ops.py`）：`itp_hmiproj_rebuild` 的 `source_project` 模式允许源工程原本就存在的 0 控件画面，不再报 `EMPTY_SCREEN_UNSUPPORTED`；新建的空画面仍会被拒绝。
+- **文档与工具说明**：`skills/itp-hmi-designer/SKILL.md` 与 `src/itpeasy/assets/skills/itp-hmi-designer/SKILL.md` 双镜像同步补充 `DevXml` 与 `Tags` 的区别、`delete_control` 与 `write_tag_mode` 用法；`itp_hmiproj_patch`/`itp_hmiproj_append`/`itp_import_point_table` 的 MCP 描述同步更新。
+- **回归测试**：新增 `tests/test_hmiproj_devxml_ops.py` 9 项（`DevXml` 自动导入与切换模式、显式切换 `write_tag_mode`、未显式切换仍拒绝、`delete_control` 清理与审计、符号点表多 BOOL 不误判重复与写入、`append` 导入 `DevXml`、源工程空画面保留与新空画面仍拒绝）。全量 `unittest discover` **1,468 项通过、1 项平台跳过、0 失败（100.844s）**。
+
 ## [0.7.9] - 2026-12-12
 
 ### 变量查询修复：短名/全名互查、`info` 变量清单与 `TagList` 组映射
