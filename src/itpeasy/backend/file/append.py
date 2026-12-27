@@ -40,6 +40,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 from typing import Any, Iterable
 
 from itpeasy.qt.datastream import parse_property_stream
@@ -52,6 +53,9 @@ from .devxml import (
     connection_metadata_from_project,
     project_tag_groups_from_project,
     resolve_devxml_tag_spec,
+    resolve_tags_access_connection,
+    tags_mapping_state_from_project,
+    validate_symbol_xml,
 )
 from .header import is_encrypted
 from .project import (
@@ -430,18 +434,38 @@ def _stage_project(
     return staging, out_project
 
 
+def _replace_with_retry(src: Path, dst: Path, *, attempts: int = 4) -> None:
+    """Retry ``os.replace`` briefly on transient Windows file-lock errors."""
+
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(0.15 * (attempt + 1))
+
+
 def _publish_project(staging: Path, out_dir: Path, output_name: str) -> Path:
     """Deliver the staged project directory to ``out_dir`` (project file atomically)."""
 
     out_dir = Path(out_dir)
     staged_project = staging / output_name
     if not out_dir.exists():
-        os.replace(staging, out_dir)
-        return out_dir / output_name
+        try:
+            _replace_with_retry(staging, out_dir)
+            return out_dir / output_name
+        except PermissionError:
+            # On Windows, antivirus or a persistent helper process can hold a
+            # brief directory handle that blocks renaming ``staging`` directly.
+            # Fall back to creating ``out_dir`` and atomically replacing the
+            # database file inside it.
+            out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Existing (copy) directory: copy the auxiliary resources first and only
-    # then replace the database file atomically, so a crash can never leave a
-    # truncated .hmiproj behind.
+    # Existing (or fallback-created) directory: copy the auxiliary resources
+    # first and only then replace the database file atomically, so a crash can
+    # never leave a truncated .hmiproj behind.
     for child in staging.iterdir():
         if child.name == output_name:
             continue
@@ -454,7 +478,7 @@ def _publish_project(staging: Path, out_dir: Path, output_name: str) -> Path:
     target = out_dir / output_name
     temporary = out_dir / f".{output_name}.append-tmp"
     shutil.copy2(staged_project, temporary)
-    os.replace(temporary, target)
+    _replace_with_retry(temporary, target)
     shutil.rmtree(staging, ignore_errors=True)
     return target
 
@@ -619,10 +643,12 @@ def _resolve_pending_devxml_bindings(
     project_dir: Path,
     raw_bindings: Any,
     tag_ids: dict[str, int],
+    *,
+    xml_overrides: dict[int, Path] | None = None,
 ) -> tuple[dict[str, Any], tuple[list[DevXmlConnection], dict[int, str]] | None]:
     if not isinstance(raw_bindings, list):
         return {}, None
-    if not (Path(project_dir) / "DevXml").is_dir():
+    if not (Path(project_dir) / "DevXml").is_dir() and not xml_overrides:
         return {}, None
     queries: list[str] = []
     for item in raw_bindings:
@@ -647,7 +673,11 @@ def _resolve_pending_devxml_bindings(
     for query in queries:
         try:
             spec = resolve_devxml_tag_spec(
-                connections, tag_groups, Path(project_dir), query
+                connections,
+                tag_groups,
+                Path(project_dir),
+                query,
+                xml_overrides=xml_overrides,
             )
         except DevXmlError as exc:
             raise HmiprojAppendError(f"tag binding: {exc}") from exc
@@ -685,6 +715,9 @@ def _write_pending_devxml_tags(
         except ValueError:
             max_id = 0
     next_id = max(max_id + 1, 1)
+    mapping_state = tags_mapping_state_from_project(project)
+    mapping_cols = mapping_state[0] if mapping_state is not None else None
+    next_mapping_tag_id = (mapping_state[1] + 1) if mapping_state is not None else 0
     statements: list[str] = []
     imported_ids: dict[str, int] = {}
     default_group = (
@@ -724,6 +757,28 @@ def _write_pending_devxml_tags(
         statements.append(
             f'INSERT INTO "Tags" ({names_sql}) VALUES ({values_sql})'
         )
+        if mapping_cols is not None:
+            map_values = {
+                "Id": next_id,
+                "TagId": next_mapping_tag_id,
+                "Name": spec.name,
+                "GroupId": group_id,
+            }
+            usable_map = {
+                key: value
+                for key, value in map_values.items()
+                if key in mapping_cols
+            }
+            map_names_sql = ", ".join(
+                _quote_identifier(key) for key in usable_map
+            )
+            map_values_sql = ", ".join(
+                _sql_literal(value) for value in usable_map.values()
+            )
+            statements.append(
+                f'INSERT INTO "TagsMapping" ({map_names_sql}) VALUES ({map_values_sql})'
+            )
+            next_mapping_tag_id += 1
         imported_ids[spec.name] = next_id
         next_id += 1
     project._execute_write(["BEGIN", *statements, "COMMIT"])
@@ -1182,6 +1237,8 @@ def append_to_hmiproj(
     target: str | int | None = None,
     tag_bindings: list[dict[str, Any]] | None = None,
     bindings: list[dict[str, Any]] | None = None,
+    devxml_path: str | Path | None = None,
+    devxml_connection: str | int | None = None,
     project_name: str | None = None,
     force: bool = False,
     codec: Any = None,
@@ -1235,6 +1292,27 @@ def append_to_hmiproj(
     screen_targets, popup_targets, screen_id_map, name_to_id = _navigation_maps(records)
 
     warnings: list[str] = []
+    xml_overrides: dict[int, Path] | None = None
+    devxml_synced_info: dict[str, Any] | None = None
+    if devxml_path is not None and str(devxml_path).strip():
+        try:
+            resolved_xml, parsed_index = validate_symbol_xml(str(devxml_path).strip())
+            connections = connection_metadata_from_project(source)
+            target_conn = resolve_tags_access_connection(
+                connections, devxml_connection
+            )
+        except DevXmlError as exc:
+            raise HmiprojAppendError(f"devxml_path: {exc}") from exc
+        xml_overrides = {target_conn.id: resolved_xml}
+        devxml_synced_info = {
+            "connection_id": target_conn.id,
+            "connection_name": target_conn.name,
+            "driver": target_conn.driver,
+            "target_xml_relpath": f"DevXml/{target_conn.id}.xml",
+            "source_xml_path": str(resolved_xml),
+            "symbol_count": len(parsed_index.symbols),
+        }
+
     pending_tags: dict[str, Any] = {}
     devxml_metadata: tuple[list[DevXmlConnection], dict[int, str]] | None = None
     if mode == "screen":
@@ -1249,7 +1327,11 @@ def append_to_hmiproj(
             (screen or {}).get("widgets"), expected="screen.widgets"
         )
         pending_tags, devxml_metadata = _resolve_pending_devxml_bindings(
-            source, base.parent, tag_bindings, tag_ids
+            source,
+            base.parent,
+            tag_bindings,
+            tag_ids,
+            xml_overrides=xml_overrides,
         )
         _parse_bindings(
             tag_bindings,
@@ -1272,7 +1354,11 @@ def append_to_hmiproj(
         if tag_bindings is not None and bindings is None:
             bindings = tag_bindings
         pending_tags, devxml_metadata = _resolve_pending_devxml_bindings(
-            source, base.parent, bindings, tag_ids
+            source,
+            base.parent,
+            bindings,
+            tag_ids,
+            xml_overrides=xml_overrides,
         )
         _parse_bindings(
             bindings,
@@ -1290,6 +1376,11 @@ def append_to_hmiproj(
         base, destination, force=bool(force), output_name=output_name
     )
     try:
+        if xml_overrides:
+            staged_devxml = staging / "DevXml"
+            staged_devxml.mkdir(parents=True, exist_ok=True)
+            for conn_id, xml_src in xml_overrides.items():
+                shutil.copy2(xml_src, staged_devxml / f"{int(conn_id)}.xml")
         project = HmiprojProject(codec=active_codec, path=out_project, qt_major=4)
         imported_tag_ids: dict[str, int] = {}
         if pending_tags and devxml_metadata is not None:
@@ -1368,6 +1459,11 @@ def append_to_hmiproj(
         **details,
         "images_staged": staged_images,
         "tags_imported": sorted(imported_tag_ids),
+        **(
+            {"devxml_synced": devxml_synced_info}
+            if devxml_synced_info is not None
+            else {}
+        ),
         "warnings": warnings,
         "audit": audit,
     }

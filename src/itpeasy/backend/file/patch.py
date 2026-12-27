@@ -57,7 +57,11 @@ from .codec import (
     ensure_write_target_allowed,
 )
 from .connections import EngineeringDataError
-from .devxml import DevXmlError, ensure_devxml_tag
+from .devxml import (
+    DevXmlError,
+    ensure_devxml_tag,
+    sync_devxml_on_connection,
+)
 from .project.components import rewrite_screen_property, rewrite_widget_position
 from .project.errors import HmiprojProjectError
 from .serialize import (
@@ -153,6 +157,12 @@ _COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _LANG_COL_RE = re.compile(r"^i18n_(\d+)$")
 _ARGS_RE = re.compile(r"^\(([^#%)]+)#(\d+)%(\d+)(.*)\)$")
 
+_TOP_LEVEL_SIDECAR_FILES = (
+    "projectInfo.xml",
+    "version",
+    "iot.ini",
+    "alarmtable.db",
+)
 _TOP_LEVEL_SIDECAR_SKIP = frozenset(
     {"obj", ".git", ".svn", ".hg", "__pycache__", "backup", "backups", "_backup"}
 )
@@ -182,6 +192,7 @@ class PatchOpResult:
     summary: str
     touched_tables: tuple[str, ...]
     changed: bool
+    details: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -218,6 +229,11 @@ class PatchResult:
                     "summary": item.summary,
                     "touched_tables": list(item.touched_tables),
                     "changed": item.changed,
+                    **(
+                        {"details": item.details}
+                        if item.details is not None
+                        else {}
+                    ),
                 }
                 for item in self.operations
             ],
@@ -248,6 +264,14 @@ class _OpOutcome:
 #: variable yet; ``apply_patch_on_connection`` has no project directory.
 _ACTIVE_PROJECT_DIR: ContextVar[Path | None] = ContextVar(
     "itpeasy_patch_project_dir", default=None
+)
+
+#: Per-call ``connection_id -> synced_xml_path`` map populated by
+#: ``sync_devxml`` ops so subsequent ``bind_control_tag`` ops in the same
+#: batch resolve brand-new symbols immediately and publication copies the XML
+#: into ``<out_dir>/DevXml/<connection_id>.xml`` only after the audit passes.
+_ACTIVE_DEVXML_OVERRIDES: ContextVar[dict[int, Path] | None] = ContextVar(
+    "itpeasy_patch_devxml_overrides", default=None
 )
 
 
@@ -289,6 +313,10 @@ _OP_ALIASES: dict[str, str] = {
     "bindScreenNavigation": "bind_screen_navigation",
     "set_screen_bg_color": "set_screen_bg_color",
     "setScreenBgColor": "set_screen_bg_color",
+    "sync_devxml": "sync_devxml",
+    "syncDevXml": "sync_devxml",
+    "import_symbol_xml": "sync_devxml",
+    "importSymbolXml": "sync_devxml",
 }
 
 _OP_FIELDS: dict[str, frozenset[str]] = {
@@ -311,6 +339,9 @@ _OP_FIELDS: dict[str, frozenset[str]] = {
         {"screen", "control", "target_screen", "trigger"}
     ),
     "set_screen_bg_color": frozenset({"screen", "bg_color"}),
+    "sync_devxml": frozenset(
+        {"xml_path", "connection", "symbols", "fail_on_missing_tags"}
+    ),
 }
 
 _COMMON_FIELD_ALIASES: dict[str, str] = {
@@ -346,6 +377,12 @@ _OP_FIELD_ALIASES: dict[str, dict[str, str]] = {
         "bgColor": "bg_color",
         "backgroundColor": "bg_color",
         "color": "bg_color",
+    },
+    "sync_devxml": {
+        "xmlPath": "xml_path",
+        "path": "xml_path",
+        "connectionId": "connection",
+        "failOnMissingTags": "fail_on_missing_tags",
     },
 }
 
@@ -538,6 +575,7 @@ def apply_hmiproj_patch(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     staged = out_path.parent / f".{out_path.name}.{uuid4().hex}.staged.hmiproj"
 
+    devxml_overrides: dict[int, Path] = {}
     try:
         with codec.open_working_db(src_path, out=staged, write=True) as con:
             # Snapshot the source before any operation runs on the same
@@ -546,9 +584,11 @@ def apply_hmiproj_patch(
             # this "before" snapshot.
             before = _snapshot(con)
             context_token = _ACTIVE_PROJECT_DIR.set(src_path.parent)
+            override_token = _ACTIVE_DEVXML_OVERRIDES.set(devxml_overrides)
             try:
                 outcomes = _execute_ops(con, normalized)
             finally:
+                _ACTIVE_DEVXML_OVERRIDES.reset(override_token)
                 _ACTIVE_PROJECT_DIR.reset(context_token)
             expected = _snapshot(con)
 
@@ -561,6 +601,9 @@ def apply_hmiproj_patch(
 
         if copy_project_dir:
             _copy_project_sidecars(src_path, out_path)
+
+        if devxml_overrides:
+            _publish_synced_devxml(out_path.parent, devxml_overrides)
 
         os.replace(staged, out_path)
     except BaseException:
@@ -613,6 +656,7 @@ def _outcome(
     changed: bool = False,
     screen_ids: Sequence[int] = (),
     removed_screen_ids: Sequence[int] = (),
+    details: dict[str, Any] | None = None,
 ) -> _OpOutcome:
     return _OpOutcome(
         result=PatchOpResult(
@@ -622,6 +666,7 @@ def _outcome(
             summary=summary,
             touched_tables=tuple(sorted(set(touched_tables))) if changed else (),
             changed=changed,
+            details=details,
         ),
         screen_ids=tuple(int(item) for item in screen_ids) if changed else (),
         removed_screen_ids=(
@@ -1228,6 +1273,81 @@ def _op_rename_tag(
     )
 
 
+@_handler("sync_devxml")
+def _op_sync_devxml(
+    con: sqlite3.Connection, index: int, op: dict[str, Any]
+) -> _OpOutcome:
+    xml_path_raw = op.get("xml_path")
+    if not isinstance(xml_path_raw, str) or not xml_path_raw.strip():
+        raise HmiprojPatchError(
+            f"ops[{index}] sync_devxml: 'xml_path' must be a non-empty file path"
+        )
+    project_dir = _ACTIVE_PROJECT_DIR.get()
+    overrides = _ACTIVE_DEVXML_OVERRIDES.get()
+    if project_dir is None or overrides is None:
+        raise HmiprojPatchError(
+            f"ops[{index}] sync_devxml requires apply_hmiproj_patch with a project directory"
+        )
+    connection_query = op.get("connection")
+    symbols_raw = op.get("symbols")
+    if symbols_raw is None:
+        symbols: list[str] = []
+    elif isinstance(symbols_raw, list):
+        symbols = list(symbols_raw)
+    else:
+        raise HmiprojPatchError(
+            f"ops[{index}] sync_devxml: 'symbols' must be a list of symbol names"
+        )
+    fail_on_missing = op.get("fail_on_missing_tags", False)
+    if not isinstance(fail_on_missing, bool):
+        raise HmiprojPatchError(
+            f"ops[{index}] sync_devxml: 'fail_on_missing_tags' must be a boolean"
+        )
+    try:
+        report, touched_tables = sync_devxml_on_connection(
+            con,
+            project_dir=project_dir,
+            xml_path=xml_path_raw.strip(),
+            connection_query=connection_query,
+            symbols=symbols,
+            fail_on_missing_tags=fail_on_missing,
+            xml_overrides=overrides,
+        )
+    except DevXmlError as exc:
+        raise HmiprojPatchError(f"ops[{index}] sync_devxml: {exc}") from exc
+
+    overrides[report.connection_id] = Path(report.source_xml_path)
+    summary_parts = [
+        f"synced {report.target_xml_relpath} ({report.xml_symbols_after} symbols; "
+        f"+{report.added_in_xml}/-{report.removed_in_xml})"
+    ]
+    if report.imported_tags:
+        summary_parts.append(f"imported {len(report.imported_tags)} tag(s)")
+    if report.backfilled_mappings:
+        summary_parts.append(
+            f"backfilled {report.backfilled_mappings} TagsMapping row(s)"
+        )
+    if report.missing_existing_tags:
+        summary_parts.append(
+            f"WARNING: {len(report.missing_existing_tags)} existing HMI tag(s) "
+            "missing in new XML"
+        )
+    if report.type_changed_tags:
+        summary_parts.append(
+            f"WARNING: {len(report.type_changed_tags)} existing HMI tag(s) "
+            "changed type"
+        )
+    return _outcome(
+        index=index,
+        op=op["op"],
+        target=f"{report.connection_name} ({report.target_xml_relpath})",
+        summary="; ".join(summary_parts),
+        touched_tables=touched_tables,
+        changed=True,
+        details=report.to_dict(),
+    )
+
+
 @_handler("bind_control_tag")
 def _op_bind_control_tag(
     con: sqlite3.Connection, index: int, op: dict[str, Any]
@@ -1245,14 +1365,24 @@ def _op_bind_control_tag(
             f"ops[{index}] bind_control_tag: control {control_name!r} has no class"
         )
     tag_imported = False
+    devxml_touched: list[str] = []
     try:
         tag = _tag_row(con, tag_name, index)
     except HmiprojPatchError:
         project_dir = _ACTIVE_PROJECT_DIR.get()
-        if project_dir is None or not (project_dir / "DevXml").is_dir():
+        xml_overrides = _ACTIVE_DEVXML_OVERRIDES.get()
+        if project_dir is None or (
+            not (project_dir / "DevXml").is_dir() and not xml_overrides
+        ):
             raise
         try:
-            imported = ensure_devxml_tag(con, project_dir, tag_name)
+            imported = ensure_devxml_tag(
+                con,
+                project_dir,
+                tag_name,
+                xml_overrides=xml_overrides,
+                touched_tables=devxml_touched,
+            )
         except DevXmlError as exc:
             raise HmiprojPatchError(
                 f"ops[{index}] bind_control_tag: {exc}"
@@ -1446,7 +1576,9 @@ def _op_bind_control_tag(
     if screen_changed:
         touched.append("Screen")
     if tag_imported:
-        touched.append("Tags")
+        for table in devxml_touched or ("Tags",):
+            if table not in touched:
+                touched.append(table)
     return _outcome(
         index=index,
         op=op["op"],
@@ -2245,10 +2377,13 @@ def _audit_failure_message(audit: PatchAuditSummary) -> str:
 
 
 def _copy_project_sidecars(src_path: Path, out_path: Path) -> None:
-    """Copy ``projectInfo.xml`` and resource subdirectories to the output dir.
+    """Copy top-level compile sidecars and resource subdirectories to out_dir.
 
     The ``.hmiproj`` itself is written separately; build/VCS directories are
-    skipped so a large ``obj/`` tree is not duplicated.
+    skipped so a large ``obj/`` tree is not duplicated.  Top-level sidecars
+    include ``projectInfo.xml``, ``version`` (required by InoTouchPad to pack
+    ``runtime.bin`` without legacy-upgrade fallback), ``iot.ini``,
+    ``alarmtable.db``, and ``logo.*``.
     """
 
     src_dir = src_path.parent
@@ -2261,9 +2396,10 @@ def _copy_project_sidecars(src_path: Path, out_path: Path) -> None:
         out_resolved = out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    project_info = src_dir / "projectInfo.xml"
-    if project_info.is_file():
-        shutil.copy2(project_info, out_dir / project_info.name)
+    for sidecar_name in _TOP_LEVEL_SIDECAR_FILES:
+        sidecar = src_dir / sidecar_name
+        if sidecar.is_file():
+            shutil.copy2(sidecar, out_dir / sidecar.name)
 
     # ``logo.*`` is a top-level compile input (ITP reads logo.hex/png beside
     # the project), so it must travel with the sidecar copy rather than being
@@ -2290,3 +2426,26 @@ def _copy_project_sidecars(src_path: Path, out_path: Path) -> None:
         shutil.copytree(
             child, out_dir / child.name, dirs_exist_ok=True
         )
+
+
+def _publish_synced_devxml(
+    out_dir: Path, devxml_overrides: dict[int, Path]
+) -> None:
+    """Atomically copy synced PLC symbol XML files into ``<out_dir>/DevXml``."""
+
+    dev_dir = out_dir / "DevXml"
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    for conn_id, xml_src in sorted(devxml_overrides.items()):
+        target = dev_dir / f"{int(conn_id)}.xml"
+        try:
+            if target.exists() and target.resolve() == xml_src.resolve():
+                continue
+        except OSError:
+            pass
+        tmp = dev_dir / f".{int(conn_id)}.{uuid4().hex}.xml.tmp"
+        try:
+            shutil.copy2(xml_src, tmp)
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise

@@ -181,17 +181,35 @@ class _PlainCodec:
         return {"ok": True, "results": []}
 
 
-def _seed_project(root: Path, *, empty_extra_screen: bool = False) -> Path:
+def _seed_project(
+    root: Path,
+    *,
+    empty_extra_screen: bool = False,
+    with_tags_mapping: bool = False,
+    with_existing_mapping_row: bool = True,
+    with_top_sidecars: bool = False,
+) -> Path:
     project_dir = root / "proj"
     project_dir.mkdir(parents=True)
     (project_dir / "images").mkdir()
     devxml = project_dir / "DevXml"
     devxml.mkdir()
     (devxml / "6.xml").write_text(_devxml_text(), encoding="utf-8")
+    if with_top_sidecars:
+        (project_dir / "projectInfo.xml").write_text("<ProjectInfo/>", encoding="utf-8")
+        (project_dir / "version").write_text("V1R7C03SPC2", encoding="utf-8")
+        (project_dir / "iot.ini").write_text("[iot]\nenabled=0\n", encoding="utf-8")
+        (project_dir / "alarmtable.db").write_bytes(b"alarm-db-stub")
+        (project_dir / "logo.png").write_bytes(b"png-stub")
     path = project_dir / "demo.hmiproj"
     con = sqlite3.connect(str(path))
     try:
         con.executescript(_SCHEMA)
+        if with_tags_mapping:
+            con.execute(
+                'CREATE TABLE "TagsMapping" ("Id" INTEGER PRIMARY KEY AUTOINCREMENT, '
+                '"TagId" INTEGER, "Name" TEXT, "GroupId" INTEGER)'
+            )
         con.executemany(
             'INSERT INTO "ScreenFolder"("Id","Name") VALUES (?,?)',
             [
@@ -282,6 +300,11 @@ def _seed_project(root: Path, *, empty_extra_screen: bool = False) -> Path:
                 5.0,
             ),
         )
+        if with_tags_mapping and with_existing_mapping_row:
+            con.execute(
+                'INSERT INTO "TagsMapping"("Id","TagId","Name","GroupId") VALUES (?,?,?,?)',
+                (5, 1000010, "Application.Existing.Run", TAG_GROUP_ID),
+            )
         con.executemany(
             'INSERT INTO "Tags_Array"("Id","Name","PId") VALUES (?,?,?)',
             [(-1, "<Undefined>", -1)],
@@ -599,6 +622,336 @@ class TestRebuildEmptyPreservedScreen(unittest.TestCase):
                     codec=_PlainCodec(),
                 )
         self.assertIn("EMPTY_SCREEN_UNSUPPORTED", str(ctx.exception))
+
+
+def _updated_devxml_text(*, include_existing: bool = True) -> str:
+    existing_node = (
+        '<Node name="Existing"><Node name="Run" type="T_BOOL" access="readwrite" /></Node>'
+        if include_existing
+        else ""
+    )
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<Symbolconfiguration xmlns="http://www.3s-software.com/schemas/Symbolconfiguration.xsd">
+  <TypeList>
+    <TypeSimple name="T_BOOL" size="1" iecname="BOOL" typeclass="Bool" />
+    <TypeSimple name="T_INT" size="2" iecname="INT" typeclass="Int" />
+    <TypeSimple name="T_LREAL" size="8" iecname="LREAL" typeclass="LReal" />
+    <TypeSimple name="T_WSTRING_12" size="26" iecname="WSTRING(12)" typeclass="WString" />
+    <TypeUserDef name="T_RunMode" size="2" iecname="E_RUN_MODE" typeclass="Enum" basetype="T_INT">
+      <UserDefElement name="eIdle" iecname="eIdle" value="0" />
+      <UserDefElement name="eAuto" iecname="eAuto" value="1" />
+    </TypeUserDef>
+    <TypeArray name="T_ArrDimOnly" size="4" iecname="ARRAY_FALLBACK" typeclass="Array" basetype="T_INT">
+      <ArrayDim minrange="0" maxrange="1" />
+    </TypeArray>
+  </TypeList>
+  <NodeList>
+    <Node name="Application">
+      {existing_node}
+      <Node name="g_Motor">
+        <Node name="newFlag" type="T_BOOL" access="readwrite" />
+        <Node name="eMode" type="T_RunMode" access="readwrite" />
+        <Node name="label" type="T_WSTRING_12" access="readwrite" />
+        <Node name="dimArr" type="T_ArrDimOnly" access="readwrite" />
+      </Node>
+    </Node>
+  </NodeList>
+</Symbolconfiguration>
+"""
+
+
+class TestDevXmlSyncAndTagsMapping(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="itpeasy_devxml_sync_")
+        self.root = Path(self._tmp.name)
+        self.codec = _PlainCodec()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_patch_bind_inserts_tags_mapping_row_and_passes_audit(self) -> None:
+        src = _seed_project(self.root, with_tags_mapping=True, with_top_sidecars=True)
+        out_dir = self.root / "out_bind"
+        out = out_dir / "demo.hmiproj"
+        result = apply_hmiproj_patch(
+            src,
+            out,
+            [
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "toggle_btn",
+                    "tag": "Application.g_Motor.astMotor[1].run",
+                }
+            ],
+            codec=self.codec,
+        )
+        self.assertTrue(result.audit.passed)
+        self.assertIn("TagsMapping", result.audit.tables_changed)
+        self.assertIn("TagsMapping", result.operations[0].touched_tables)
+        # Verify top-level compile sidecars were copied
+        for name in ("projectInfo.xml", "version", "iot.ini", "alarmtable.db", "logo.png"):
+            self.assertTrue((out_dir / name).is_file(), f"missing sidecar {name}")
+        with closing(sqlite3.connect(str(out))) as con:
+            tag_id = con.execute(
+                'SELECT Id FROM "Tags" WHERE Name=?',
+                ("Application.g_Motor.astMotor[1].run",),
+            ).fetchone()[0]
+            mapping = con.execute(
+                'SELECT Id, TagId, Name, GroupId FROM "TagsMapping" WHERE Id=?',
+                (tag_id,),
+            ).fetchone()
+        self.assertEqual(
+            mapping,
+            (tag_id, 1000011, "Application.g_Motor.astMotor[1].run", TAG_GROUP_ID),
+        )
+
+    def test_sync_devxml_then_bind_new_symbol_in_one_patch(self) -> None:
+        src = _seed_project(
+            self.root,
+            with_tags_mapping=True,
+            with_existing_mapping_row=False,
+            with_top_sidecars=True,
+        )
+        new_xml = self.root / "plc.PLC_1.Application.xml"
+        new_xml.write_text(_updated_devxml_text(include_existing=True), encoding="utf-8")
+        out_dir = self.root / "out_sync"
+        out = out_dir / "demo.hmiproj"
+        result = apply_hmiproj_patch(
+            src,
+            out,
+            [
+                {
+                    "op": "sync_devxml",
+                    "xml_path": str(new_xml),
+                    "symbols": [
+                        "Application.g_Motor.eMode",
+                        "Application.g_Motor.label",
+                        "Application.g_Motor.dimArr[1]",
+                    ],
+                },
+                {
+                    "op": "bind_control_tag",
+                    "screen": "画面_1",
+                    "control": "toggle_btn",
+                    "tag": "Application.g_Motor.newFlag",
+                },
+            ],
+            codec=self.codec,
+        )
+        self.assertTrue(result.audit.passed)
+        sync_op = result.operations[0]
+        self.assertIsNotNone(sync_op.details)
+        assert sync_op.details is not None
+        self.assertEqual(sync_op.details["connection_id"], 6)
+        self.assertEqual(sync_op.details["backfilled_mappings"], 1)
+        self.assertEqual(sync_op.details["missing_existing_tags"], [])
+        self.assertEqual(
+            sync_op.details["imported_tags"],
+            [
+                "Application.g_Motor.eMode",
+                "Application.g_Motor.label",
+                "Application.g_Motor.dimArr[1]",
+            ],
+        )
+        # Synced XML published byte-identically while source XML remains untouched
+        self.assertEqual(
+            (out_dir / "DevXml" / "6.xml").read_bytes(), new_xml.read_bytes()
+        )
+        self.assertNotEqual(
+            (src.parent / "DevXml" / "6.xml").read_bytes(), new_xml.read_bytes()
+        )
+        with closing(sqlite3.connect(str(out))) as con:
+            tags = {
+                row[1]: row
+                for row in con.execute(
+                    'SELECT Id, Name, DataType, Length, Address, GroupId FROM "Tags" WHERE Id > 0'
+                ).fetchall()
+            }
+            mappings = {
+                row[0]: row
+                for row in con.execute(
+                    'SELECT Id, TagId, Name, GroupId FROM "TagsMapping"'
+                ).fetchall()
+            }
+            btn_blob = con.execute('SELECT Data FROM "Screen" WHERE Id=10').fetchone()[0]
+        # Enum resolves as INT (Word=3), WSTRING(12) as String=10 len 12, ArrayDim works
+        self.assertEqual(tags["Application.g_Motor.eMode"][2:5], (3, 2, "INT"))
+        self.assertEqual(tags["Application.g_Motor.label"][2:5], (10, 12, "WSTRING"))
+        self.assertEqual(tags["Application.g_Motor.dimArr[1]"][2:5], (3, 2, "INT"))
+        self.assertEqual(tags["Application.g_Motor.newFlag"][2:5], (9, 1, "BOOL"))
+        # Every tag in the group has a matching TagsMapping row (including backfilled Id=5)
+        for name in (
+            "Application.Existing.Run",
+            "Application.g_Motor.eMode",
+            "Application.g_Motor.label",
+            "Application.g_Motor.dimArr[1]",
+            "Application.g_Motor.newFlag",
+        ):
+            tid = tags[name][0]
+            self.assertIn(tid, mappings)
+            self.assertEqual(mappings[tid][2], name)
+            self.assertEqual(mappings[tid][3], TAG_GROUP_ID)
+        props = {p.key: p.value for p in _props(btn_blob)}
+        self.assertEqual(props["tagId"], tags["Application.g_Motor.newFlag"][0])
+
+    def test_sync_devxml_reports_and_blocks_missing_existing_tags(self) -> None:
+        src = _seed_project(self.root, with_tags_mapping=True)
+        shrunk_xml = self.root / "shrunk.xml"
+        shrunk_xml.write_text(_updated_devxml_text(include_existing=False), encoding="utf-8")
+
+        # Soft audit reports missing existing tag
+        out_soft = self.root / "soft" / "demo.hmiproj"
+        res = apply_hmiproj_patch(
+            src,
+            out_soft,
+            [{"op": "sync_devxml", "xml_path": str(shrunk_xml)}],
+            codec=self.codec,
+        )
+        self.assertTrue(res.audit.passed)
+        assert res.operations[0].details is not None
+        self.assertEqual(
+            res.operations[0].details["missing_existing_tags"],
+            ["Application.Existing.Run"],
+        )
+
+        # Strict gate aborts without publishing output or DevXml
+        out_strict = self.root / "strict" / "demo.hmiproj"
+        with self.assertRaises(HmiprojPatchError):
+            apply_hmiproj_patch(
+                src,
+                out_strict,
+                [
+                    {
+                        "op": "sync_devxml",
+                        "xml_path": str(shrunk_xml),
+                        "fail_on_missing_tags": True,
+                    }
+                ],
+                codec=self.codec,
+            )
+        self.assertFalse(out_strict.exists())
+        self.assertFalse((out_strict.parent / "DevXml" / "6.xml").exists())
+
+    def test_sync_devxml_rejects_non_symbolconfiguration_xml(self) -> None:
+        src = _seed_project(self.root, with_tags_mapping=True)
+        bad_xml = self.root / "bad.xml"
+        bad_xml.write_text("<NotSymbolConfig/>", encoding="utf-8")
+        with self.assertRaises(HmiprojPatchError):
+            apply_hmiproj_patch(
+                src,
+                self.root / "bad_out" / "demo.hmiproj",
+                [{"op": "sync_devxml", "xml_path": str(bad_xml)}],
+                codec=self.codec,
+            )
+
+    def test_append_with_devxml_path_writes_tags_mapping_and_handles_winerror5(self) -> None:
+        src = _seed_project(self.root, with_tags_mapping=True)
+        new_xml = self.root / "plc_append.xml"
+        new_xml.write_text(_updated_devxml_text(include_existing=True), encoding="utf-8")
+        out_dir = self.root / "append_out"
+
+        real_replace = os.replace
+
+        def flaky_replace(a, b):
+            if Path(b) == out_dir:
+                raise PermissionError(13, "Access is denied", str(a), 5, str(b))
+            return real_replace(a, b)
+
+        with mock.patch("itpeasy.backend.file.append.os.replace", side_effect=flaky_replace), mock.patch(
+            "itpeasy.backend.file.append.time.sleep"
+        ):
+            payload = append_to_hmiproj(
+                src,
+                out_dir,
+                action="widgets",
+                target="画面_1",
+                widgets=[
+                    {
+                        "type": "bit_button",
+                        "name": "sync_btn",
+                        "x": 20,
+                        "y": 140,
+                        "width": 120,
+                        "height": 42,
+                        "text": "新变量按钮",
+                    }
+                ],
+                bindings=[
+                    {"widget": "sync_btn", "tag": "Application.g_Motor.newFlag"}
+                ],
+                devxml_path=new_xml,
+                codec=self.codec,
+            )
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["audit"]["passed"])
+        self.assertEqual(payload["tags_imported"], ["Application.g_Motor.newFlag"])
+        self.assertEqual(payload["devxml_synced"]["connection_id"], 6)
+        self.assertEqual(
+            (out_dir / "DevXml" / "6.xml").read_bytes(), new_xml.read_bytes()
+        )
+        with closing(sqlite3.connect(str(payload["out_project"]))) as con:
+            tag_id = con.execute(
+                'SELECT Id FROM "Tags" WHERE Name=?',
+                ("Application.g_Motor.newFlag",),
+            ).fetchone()[0]
+            mapping = con.execute(
+                'SELECT Id, TagId, Name, GroupId FROM "TagsMapping" WHERE Id=?',
+                (tag_id,),
+            ).fetchone()
+        self.assertEqual(
+            mapping,
+            (tag_id, 1000011, "Application.g_Motor.newFlag", TAG_GROUP_ID),
+        )
+
+    def test_sync_devxml_skips_unrelated_groups_and_2d_array_containers(self) -> None:
+        src = _seed_project(self.root, with_tags_mapping=True)
+        with closing(sqlite3.connect(str(src))) as con:
+            # 2D array container in symbolic group (ArrayCount='1,4') + custom-group struct member
+            con.execute(
+                'INSERT INTO "Tags"("Id","Name","ConnectionId","DataType","Length","ArrayCount",'
+                '"Address","Driver","GroupId","SortId","StructId") VALUES (6,?,?,?,?,?,?,?,?,?,?)',
+                ("Application.g_Motor.dimArr", 6, 3, 2, "1,4", "INT", RAW_DRIVER, TAG_GROUP_ID, 6.0, -1),
+            )
+            con.execute(
+                'INSERT INTO "TagsMapping"("Id","TagId","Name","GroupId") VALUES (6, 1000011, ?, ?)',
+                ("Application.g_Motor.dimArr", TAG_GROUP_ID),
+            )
+            con.execute(
+                'INSERT INTO "Tags"("Id","Name","ConnectionId","DataType","Length","ArrayCount",'
+                '"Address","Driver","GroupId","SortId","StructId") VALUES (7,?,?,?,?,?,?,?,?,?,?)',
+                ("Application.Legacy.ManualStructMember", 6, 9, 1, 1, "BOOL", RAW_DRIVER, 10001, 7.0, 42),
+            )
+            con.commit()
+        new_xml = self.root / "plc_2d.xml"
+        new_xml.write_text(_updated_devxml_text(include_existing=True), encoding="utf-8")
+        out = self.root / "out_2d" / "demo.hmiproj"
+        res = apply_hmiproj_patch(
+            src,
+            out,
+            [{"op": "sync_devxml", "xml_path": str(new_xml), "fail_on_missing_tags": True}],
+            codec=self.codec,
+        )
+        self.assertTrue(res.audit.passed)
+        assert res.operations[0].details is not None
+        self.assertEqual(res.operations[0].details["missing_existing_tags"], [])
+        self.assertEqual(res.operations[0].details["backfilled_mappings"], 0)
+        with closing(sqlite3.connect(str(out))) as con:
+            self.assertIsNone(
+                con.execute('SELECT 1 FROM "TagsMapping" WHERE Id=7').fetchone()
+            )
+
+    def test_mcp_schema_exposes_sync_devxml_and_append_devxml_path(self) -> None:
+        from itpeasy.mcp_server.server import TOOL_DEFINITIONS
+
+        patch_tool = next(t for t in TOOL_DEFINITIONS if t["name"] == "itp_hmiproj_patch")
+        op_enum = patch_tool["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"]
+        self.assertIn("sync_devxml", op_enum)
+
+        append_tool = next(t for t in TOOL_DEFINITIONS if t["name"] == "itp_hmiproj_append")
+        append_props = append_tool["inputSchema"]["properties"]
+        self.assertIn("devxml_path", append_props)
+        self.assertIn("devxml_connection", append_props)
 
 
 if __name__ == "__main__":

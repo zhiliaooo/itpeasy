@@ -2,6 +2,19 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.11] - 2026-12-27
+
+### PLC `<Symbolconfiguration>` XML 同步闭环、`TagsMapping` 写入与编译侧车修复
+- **修复 `*TagsAccess` 符号标签缺少 `TagsMapping` 导致 ITP 打开时裁剪标签的根因**（`backend/file/devxml.py`、`patch.py`、`append.py`）：`ensure_devxml_tag` 与 `append._write_pending_devxml_tags` 写入 `Tags` 时同步插入配套 `TagsMapping` 行（`Id`/`TagId > 1000000`/`Name`/`GroupId`），并纳入 `patch` 的 `touched_tables` SHA-256 审计；InoTouchPad 打开与编译工程后会保留新标签并自动对齐 `TagsMapping.TagId`。
+- **新增 `sync_devxml` 局部同步操作与 `append(devxml_path=...)`**（`backend/file/devxml.py`、`patch.py`、`append.py`、`app/file_ops.py`、`mcp_server/server.py`）：
+  - `itp_hmiproj_patch` 新增 `sync_devxml` 操作：校验外部 PLC `<Symbolconfiguration>` XML、解析目标 `*TagsAccess` 连接、审计目标符号变量组内既有 HMI 标签的缺失/类型变化（跳过无关自定义变量组与结构体成员，支持 `fail_on_missing_tags` 门禁与 `symbols[]` 预导入），同一批 `ops` 中后续 `bind_control_tag` 可立刻绑定新 XML 中的新增变量，且仅在数据库审计通过后原子更新 `<out_dir>/DevXml/<连接Id>.xml`。
+  - `itp_hmiproj_append` 新增可选 `devxml_path` / `devxml_connection`，支持追加画面或控件时一步同步最新符号 XML 并直接绑定新增变量。
+- **增强 `DevXml` 类型解析**（`backend/file/devxml.py`）：支持 `Enum`（`typeclass="Enum"` 按 `basetype` 映射为标量，不再误展开枚举字面量）、`WSTRING(n)`、`<ArrayDim>` 数组维度以及二维数组 `ArrayCount`（如 `'1,4'`）。
+- **修复 `patch` 顶层编译侧车漏拷与 `append` Windows 发布锁冲突**：
+  - `patch._copy_project_sidecars` 补齐工程根目录 `version`、`iot.ini`、`alarmtable.db`（配合 `projectInfo.xml`、`logo.*` 与资源目录），确保补丁输出目录可直接由官方编译器快速打包 `runtime.bin`。
+  - `append._publish_project` 针对 Windows 下 `os.replace(staging, out_dir)` 偶发 `[WinError 5] 拒绝访问` 增加重试与安全兜底拷贝替换路径。
+- **文档与回归测试**：同步更新 `skills/itp-hmi-designer/SKILL.md` 及其打包镜像与 MCP schema；扩充 `tests/test_hmiproj_devxml_ops.py` 覆盖 `TagsMapping` 写入审计、`sync_devxml` + `bind_control_tag` 批处理、缺失标签门禁、Enum/`WSTRING`/`<ArrayDim>`/2D `ArrayCount`、顶层侧车复制、`append(devxml_path)` 与 `PermissionError` 兜底。
+
 ## [0.7.10] - 2026-12-24
 
 ### `DevXml` 符号库自动导入、控件删除与符号点表修复

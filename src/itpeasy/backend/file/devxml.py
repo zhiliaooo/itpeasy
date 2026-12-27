@@ -30,6 +30,8 @@ from .connections import (
 )
 from .tags import (
     DEFAULT_TAG_GROUP_ID,
+    TAG_DATA_TYPE_BY_CODE,
+    TAG_DATA_TYPE_CODES,
     build_tag_row_values,
     default_tag_group_id,
     match_tag_names,
@@ -40,6 +42,48 @@ from .tags import (
 
 class DevXmlError(ValueError):
     """Raised when a DevXml symbol library cannot be read or resolved."""
+
+
+#: Vendor starting TagId counter observed in ``TagsMapping``.
+DEFAULT_TAG_MAPPING_ID_START = 1_000_000
+
+
+@dataclass(slots=True, frozen=True)
+class DevXmlSyncReport:
+    """Summary of syncing a ``<Symbolconfiguration>`` XML into a project."""
+
+    connection_id: int
+    connection_name: str
+    driver: str
+    target_xml_relpath: str
+    source_xml_path: str
+    xml_symbols_before: int
+    xml_symbols_after: int
+    added_in_xml: int
+    removed_in_xml: int
+    existing_tags_checked: int
+    missing_existing_tags: tuple[str, ...] = ()
+    type_changed_tags: tuple[dict[str, str], ...] = ()
+    imported_tags: tuple[str, ...] = ()
+    backfilled_mappings: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "connection_id": self.connection_id,
+            "connection_name": self.connection_name,
+            "driver": self.driver,
+            "target_xml_relpath": self.target_xml_relpath,
+            "source_xml_path": self.source_xml_path,
+            "xml_symbols_before": self.xml_symbols_before,
+            "xml_symbols_after": self.xml_symbols_after,
+            "added_in_xml": self.added_in_xml,
+            "removed_in_xml": self.removed_in_xml,
+            "existing_tags_checked": self.existing_tags_checked,
+            "missing_existing_tags": list(self.missing_existing_tags),
+            "type_changed_tags": list(self.type_changed_tags),
+            "imported_tags": list(self.imported_tags),
+            "backfilled_mappings": self.backfilled_mappings,
+        }
 
 
 @dataclass(slots=True, frozen=True)
@@ -98,7 +142,7 @@ _SCALAR_MAP: dict[str, tuple[str, str]] = {
     "REAL": ("Float", "REAL"),
     "LREAL": ("Double", "LREAL"),
 }
-_STRING_RE = re.compile(r"^STRING\s*(?:\((\d+)\))?$", re.IGNORECASE)
+_STRING_RE = re.compile(r"^(W?STRING)\s*(?:\((\d+)\))?$", re.IGNORECASE)
 _TAGS_ACCESS_SUFFIX = "tagsaccess"
 
 
@@ -130,6 +174,25 @@ def _parse_bounds(iecname: str) -> tuple[tuple[int, int], ...]:
     return tuple(bounds)
 
 
+def _parse_array_dims(element: ET.Element) -> tuple[tuple[int, int], ...]:
+    bounds: list[tuple[int, int]] = []
+    for child in element:
+        if _local(child.tag) != "ArrayDim":
+            continue
+        raw_low = child.attrib.get("minrange")
+        raw_high = child.attrib.get("maxrange")
+        if raw_low is None or raw_high is None:
+            return ()
+        try:
+            low, high = int(raw_low), int(raw_high)
+        except ValueError:
+            return ()
+        if high < low:
+            return ()
+        bounds.append((low, high))
+    return tuple(bounds)
+
+
 def _parse_type_list(root: ET.Element) -> dict[str, _TypeInfo]:
     types: dict[str, _TypeInfo] = {}
     type_list = next(
@@ -152,14 +215,26 @@ def _parse_type_list(root: ET.Element) -> dict[str, _TypeInfo]:
         elif kind == "TypeArray":
             iec = (child.attrib.get("iecname") or "").strip()
             base = (child.attrib.get("basetype") or "").strip() or None
+            bounds = _parse_bounds(iec) or _parse_array_dims(child)
             types[name] = _TypeInfo(
                 kind="array",
                 name=name,
                 iecname=iec,
                 base=base,
-                bounds=_parse_bounds(iec),
+                bounds=bounds,
             )
         elif kind == "TypeUserDef":
+            typeclass = (child.attrib.get("typeclass") or "").strip()
+            basetype = (child.attrib.get("basetype") or "").strip() or None
+            if typeclass.casefold() == "enum" and basetype:
+                types[name] = _TypeInfo(
+                    kind="enum",
+                    name=name,
+                    iecname=(child.attrib.get("iecname") or "").strip(),
+                    typeclass=typeclass,
+                    base=basetype,
+                )
+                continue
             members: list[tuple[str, str]] = []
             for member in child:
                 if _local(member.tag) != "UserDefElement":
@@ -175,7 +250,7 @@ def _parse_type_list(root: ET.Element) -> dict[str, _TypeInfo]:
                     kind="userdef",
                     name=name,
                     iecname=(child.attrib.get("iecname") or "").strip(),
-                    typeclass=(child.attrib.get("typeclass") or "").strip(),
+                    typeclass=typeclass,
                     members=tuple(members),
                 )
     return types
@@ -187,13 +262,14 @@ def _map_simple(info: _TypeInfo) -> tuple[str, str, int | None] | None:
         return None
     string_match = _STRING_RE.fullmatch(iec)
     if string_match is not None:
+        addr_kind = string_match.group(1).upper()
         length: int | None = None
-        if string_match.group(1) is not None:
+        if string_match.group(2) is not None:
             try:
-                length = max(1, min(256, int(string_match.group(1))))
+                length = max(1, min(256, int(string_match.group(2))))
             except ValueError:
                 length = None
-        return ("String", "STRING", length)
+        return ("String", addr_kind, length)
     mapped = _SCALAR_MAP.get(iec)
     if mapped is None:
         return None
@@ -222,6 +298,16 @@ def _expand_type(
             data_type=data_type,
             address=address,
             length=length,
+        )
+        return
+    if info.kind == "enum":
+        if not info.base or info.name in stack:
+            return
+        yield from _expand_type(
+            types,
+            info.base,
+            base_name,
+            stack=stack + (info.name,),
         )
         return
     if info.kind == "array":
@@ -332,7 +418,15 @@ def _devxml_dir(project_dir: str | Path) -> Path:
     return Path(project_dir) / "DevXml"
 
 
-def _xml_candidates(project_dir: Path, connection: DevXmlConnection) -> list[Path]:
+def _xml_candidates(
+    project_dir: Path,
+    connection: DevXmlConnection,
+    *,
+    xml_overrides: dict[int, Path] | None = None,
+) -> list[Path]:
+    if xml_overrides and int(connection.id) in xml_overrides:
+        override = Path(xml_overrides[int(connection.id)])
+        return [override] if override.is_file() else []
     dev_dir = _devxml_dir(project_dir)
     if not dev_dir.is_dir():
         return []
@@ -507,6 +601,8 @@ def resolve_devxml_tag_spec(
     tag_groups: dict[int, str],
     project_dir: str | Path,
     query: str,
+    *,
+    xml_overrides: dict[int, Path] | None = None,
 ) -> TagSpec | None:
     """Resolve ``query`` (short or full symbol name) to a pending ``TagSpec``.
 
@@ -517,13 +613,15 @@ def resolve_devxml_tag_spec(
     if not isinstance(query, str) or not query.strip():
         return None
     directory = Path(project_dir)
-    if not _devxml_dir(directory).is_dir():
+    if not _devxml_dir(directory).is_dir() and not xml_overrides:
         return None
     matches: list[tuple[DevXmlConnection, DevXmlSymbol]] = []
     for connection in connections:
         if not connection.name or not _is_tags_access_driver(connection.driver):
             continue
-        for xml_path in _xml_candidates(directory, connection):
+        for xml_path in _xml_candidates(
+            directory, connection, xml_overrides=xml_overrides
+        ):
             index = _load_symbol_index(xml_path)
             names = list(index.symbols)
             matched_names = match_tag_names(names, query)
@@ -561,30 +659,98 @@ def resolve_devxml_tag_spec(
     )
 
 
-def ensure_devxml_tag(
+def ensure_tag_mapping_row(
     con: Any,
-    project_dir: str | Path,
-    query: str,
-) -> TagSpec | None:
-    """Write a symbol resolved from ``DevXml`` into ``Tags`` and return it.
+    *,
+    tag_id: int,
+    tag_name: str,
+    group_id: int,
+) -> bool:
+    """Insert a matching ``TagsMapping`` row when the table exists.
 
-    The row is inserted directly with only the deployed ``Tags`` columns so an
-    old project revision is never altered schema-wise during a patch.  This
-    keeps the patch audit's untouched-table invariant intact.
+    InoTouchPad keeps a 1:1 companion row in ``TagsMapping`` for every tag
+    imported from ``DevXml/<connection_id>.xml``; when a ``Tags`` row in that
+    connection's group lacks a ``TagsMapping`` entry, ITP prunes the tag upon
+    opening the project.  On open, ITP automatically reconciles the synthetic
+    ``TagId`` (> 1,000,000) against the symbol index in ``DevXml/*.xml``.
     """
 
-    connections = connection_metadata_from_con(con)
-    tag_groups = tag_group_names(con)
-    spec = resolve_devxml_tag_spec(connections, tag_groups, project_dir, query)
-    if spec is None:
-        return None
-    connection = next(
-        (item for item in connections if item.name == spec.connection), None
-    )
-    if connection is None or spec.connection is None:
-        raise DevXmlError(
-            f"DevXml symbol {spec.name!r} has no matching connection"
+    if not _table_exists(con, "TagsMapping"):
+        return False
+    columns = set(table_columns(con, "TagsMapping"))
+    if not columns or "Id" not in columns:
+        return False
+    existing = con.execute(
+        'SELECT 1 FROM "TagsMapping" WHERE "Id" = ?', (int(tag_id),)
+    ).fetchone()
+    if existing is not None:
+        return False
+    next_map_id = DEFAULT_TAG_MAPPING_ID_START + 1
+    if "TagId" in columns:
+        row = con.execute(
+            'SELECT COALESCE(MAX("TagId"), ?) FROM "TagsMapping"',
+            (DEFAULT_TAG_MAPPING_ID_START,),
+        ).fetchone()
+        if row and row[0] is not None:
+            next_map_id = max(int(row[0]), DEFAULT_TAG_MAPPING_ID_START) + 1
+    values: dict[str, Any] = {
+        "Id": int(tag_id),
+        "TagId": int(next_map_id),
+        "Name": str(tag_name),
+        "GroupId": int(group_id),
+    }
+    usable = {key: value for key, value in values.items() if key in columns}
+    names = ", ".join(quote_identifier(key) for key in usable)
+    placeholders = ", ".join("?" for _ in usable)
+    try:
+        con.execute(
+            f'INSERT INTO "TagsMapping" ({names}) VALUES ({placeholders})',
+            tuple(usable.values()),
         )
+    except Exception as exc:  # noqa: BLE001
+        raise DevXmlError(
+            f"cannot insert DevXml symbol {tag_name!r} into TagsMapping: {exc}"
+        ) from exc
+    return True
+
+
+def tags_mapping_state_from_project(
+    project: Any,
+) -> tuple[set[str], int] | None:
+    """Read ``TagsMapping`` columns and current max ``TagId`` via ``HmiprojProject``."""
+
+    table_rows = project._query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'TagsMapping'"
+    )
+    if not table_rows:
+        return None
+    columns = {
+        str(row[1])
+        for row in project._query('PRAGMA table_info("TagsMapping")')
+        if len(row) > 1 and row[1]
+    }
+    if not columns or "Id" not in columns:
+        return None
+    max_tag_id = DEFAULT_TAG_MAPPING_ID_START
+    if "TagId" in columns:
+        rows = project._query(
+            f'SELECT COALESCE(MAX("TagId"), {DEFAULT_TAG_MAPPING_ID_START}) FROM "TagsMapping"'
+        )
+        if rows and rows[0] and rows[0][0] not in (None, ""):
+            try:
+                max_tag_id = max(int(str(rows[0][0])), DEFAULT_TAG_MAPPING_ID_START)
+            except ValueError:
+                max_tag_id = DEFAULT_TAG_MAPPING_ID_START
+    return columns, max_tag_id
+
+
+def _insert_tag_spec_row(
+    con: Any,
+    spec: TagSpec,
+    *,
+    connection: DevXmlConnection,
+    touched_tables: list[str] | None = None,
+) -> int:
     try:
         columns = set(table_columns(con, "Tags"))
     except Exception as exc:  # noqa: BLE001
@@ -623,7 +789,347 @@ def ensure_devxml_tag(
         raise DevXmlError(
             f"cannot insert DevXml symbol {spec.name!r} into Tags: {exc}"
         ) from exc
+    if touched_tables is not None and "Tags" not in touched_tables:
+        touched_tables.append("Tags")
+    if ensure_tag_mapping_row(
+        con, tag_id=tag_id, tag_name=spec.name, group_id=group_id
+    ):
+        if touched_tables is not None and "TagsMapping" not in touched_tables:
+            touched_tables.append("TagsMapping")
+    return tag_id
+
+
+def ensure_devxml_tag(
+    con: Any,
+    project_dir: str | Path,
+    query: str,
+    *,
+    xml_overrides: dict[int, Path] | None = None,
+    touched_tables: list[str] | None = None,
+) -> TagSpec | None:
+    """Write a symbol resolved from ``DevXml`` into ``Tags`` (and ``TagsMapping``).
+
+    The row is inserted directly with only the deployed ``Tags`` columns so an
+    old project revision is never altered schema-wise during a patch.  This
+    keeps the patch audit's untouched-table invariant intact.
+    """
+
+    connections = connection_metadata_from_con(con)
+    tag_groups = tag_group_names(con)
+    spec = resolve_devxml_tag_spec(
+        connections,
+        tag_groups,
+        project_dir,
+        query,
+        xml_overrides=xml_overrides,
+    )
+    if spec is None:
+        return None
+    connection = next(
+        (item for item in connections if item.name == spec.connection), None
+    )
+    if connection is None or spec.connection is None:
+        raise DevXmlError(
+            f"DevXml symbol {spec.name!r} has no matching connection"
+        )
+    _insert_tag_spec_row(
+        con, spec, connection=connection, touched_tables=touched_tables
+    )
     return spec
+
+
+def validate_symbol_xml(xml_path: str | Path) -> tuple[Path, _DevXmlIndex]:
+    """Validate an external ``<Symbolconfiguration>`` XML and parse its index."""
+
+    path = Path(xml_path)
+    if not path.is_file():
+        raise DevXmlError(f"symbol XML file not found: {path}")
+    try:
+        tree = ET.parse(path)
+    except ET.ParseError as exc:
+        raise DevXmlError(f"cannot parse symbol XML {path.name}: {exc}") from exc
+    except OSError as exc:
+        raise DevXmlError(f"cannot read symbol XML {path.name}: {exc}") from exc
+    root = tree.getroot()
+    if _local(root.tag) != "Symbolconfiguration":
+        raise DevXmlError(
+            f"symbol XML {path.name} root element is <{_local(root.tag)}>, "
+            "expected <Symbolconfiguration>"
+        )
+    return path.resolve(), _load_symbol_index(path)
+
+
+def resolve_tags_access_connection(
+    connections: Iterable[DevXmlConnection],
+    connection_query: str | int | None = None,
+) -> DevXmlConnection:
+    """Select one ``*TagsAccess`` symbolic connection by id, name, or uniqueness."""
+
+    symbolic = [
+        item for item in connections if _is_tags_access_driver(item.driver)
+    ]
+    if not symbolic:
+        raise DevXmlError(
+            "project has no *TagsAccess symbolic PLC connection "
+            "(e.g. EIPTagsAccess)"
+        )
+    if connection_query is None or (
+        isinstance(connection_query, str) and not connection_query.strip()
+    ):
+        if len(symbolic) == 1:
+            return symbolic[0]
+        choices = ", ".join(
+            f"{item.id}:{item.name} ({item.driver})" for item in symbolic
+        )
+        raise DevXmlError(
+            f"project has {len(symbolic)} *TagsAccess connections ({choices}); "
+            "specify 'connection' by name or numeric id"
+        )
+    if isinstance(connection_query, bool):
+        raise DevXmlError("connection must be a connection name or integer id")
+    if isinstance(connection_query, int) or (
+        isinstance(connection_query, str) and connection_query.strip().isdigit()
+    ):
+        wanted_id = int(connection_query)
+        for item in symbolic:
+            if item.id == wanted_id:
+                return item
+        choices = ", ".join(f"{item.id}:{item.name}" for item in symbolic)
+        raise DevXmlError(
+            f"*TagsAccess connection id {wanted_id} not found (available: {choices})"
+        )
+    wanted_name = str(connection_query).strip()
+    exact = [item for item in symbolic if item.name == wanted_name]
+    if len(exact) == 1:
+        return exact[0]
+    ci = [
+        item
+        for item in symbolic
+        if item.name.casefold() == wanted_name.casefold()
+    ]
+    if len(ci) == 1:
+        return ci[0]
+    choices = ", ".join(f"{item.id}:{item.name}" for item in symbolic)
+    raise DevXmlError(
+        f"*TagsAccess connection {wanted_name!r} not found (available: {choices})"
+    )
+
+
+def sync_devxml_on_connection(
+    con: Any,
+    *,
+    project_dir: str | Path,
+    xml_path: str | Path,
+    connection_query: str | int | None = None,
+    symbols: Iterable[str] = (),
+    fail_on_missing_tags: bool = False,
+    xml_overrides: dict[int, Path] | None = None,
+) -> tuple[DevXmlSyncReport, list[str]]:
+    """Audit and sync a ``<Symbolconfiguration>`` XML against a project DB.
+
+    Validates ``xml_path``, resolves the target ``*TagsAccess`` connection,
+    compares existing ``Tags`` against the new XML, backfills any missing
+    ``TagsMapping`` rows for that connection, and optionally imports requested
+    ``symbols`` into ``Tags`` + ``TagsMapping``.  The caller writes the XML
+    file to ``<out_dir>/DevXml/<connection_id>.xml`` once DB verification
+    passes.
+    """
+
+    resolved_xml, new_index = validate_symbol_xml(xml_path)
+    connections = connection_metadata_from_con(con)
+    tag_groups = tag_group_names(con)
+    connection = resolve_tags_access_connection(connections, connection_query)
+    group_id = connection_group_id(connection, tag_groups)
+
+    old_symbols: set[str] = set()
+    for old_path in _xml_candidates(
+        Path(project_dir), connection, xml_overrides=xml_overrides
+    ):
+        try:
+            old_symbols = set(_load_symbol_index(old_path).symbols)
+        except DevXmlError:
+            old_symbols = set()
+        break
+
+    new_symbol_names = set(new_index.symbols)
+    added_in_xml = len(new_symbol_names - old_symbols)
+    removed_in_xml = len(old_symbols - new_symbol_names)
+
+    touched_tables: list[str] = []
+    missing_existing: list[str] = []
+    type_changed: list[dict[str, str]] = []
+    existing_by_name: dict[str, tuple[int, int, int]] = {}
+    checked_count = 0
+    backfilled = 0
+
+    # Precompute container prefixes (struct/array parents) so parent rows with
+    # ArrayCount > 1 or vendor struct DataType >= 100 are not false-flagged as
+    # missing when their scalar leaves exist in the new XML.
+    new_container_prefixes: set[str] | None = None
+
+    def _has_container_in_new_xml(prefix: str) -> bool:
+        nonlocal new_container_prefixes
+        if new_container_prefixes is None:
+            prefixes: set[str] = set()
+            for sym_name in new_symbol_names:
+                dot = sym_name.find(".")
+                while dot != -1:
+                    prefixes.add(sym_name[:dot])
+                    dot = sym_name.find(".", dot + 1)
+                br = sym_name.find("[")
+                while br != -1:
+                    prefixes.add(sym_name[:br])
+                    br = sym_name.find("[", br + 1)
+            new_container_prefixes = prefixes
+        return prefix in new_container_prefixes
+
+    if _table_exists(con, "Tags"):
+        tag_cols = set(table_columns(con, "Tags"))
+        has_group = "GroupId" in tag_cols
+        has_array = "ArrayCount" in tag_cols
+        has_struct = "StructId" in tag_cols
+        group_expr = '"GroupId"' if has_group else "NULL"
+        array_expr = '"ArrayCount"' if has_array else "1"
+        struct_expr = 'COALESCE("StructId", -1)' if has_struct else "-1"
+        rows = con.execute(
+            f'SELECT "Id", "Name", "DataType", {group_expr}, {array_expr}, {struct_expr} '
+            'FROM "Tags" WHERE "ConnectionId" = ? AND "Id" > 0 ORDER BY "Id"',
+            (connection.id,),
+        ).fetchall()
+        for row_id, raw_name, raw_dtype, raw_gid, raw_arr, raw_struct in rows:
+            name = str(raw_name or "")
+            if not name:
+                continue
+            tid = int(row_id)
+            dtype = int(raw_dtype) if raw_dtype is not None else -1
+            gid = (
+                int(raw_gid)
+                if raw_gid is not None and int(raw_gid) > 0
+                else group_id
+            )
+            if raw_arr is None or raw_arr == "":
+                is_array = False
+            elif isinstance(raw_arr, int):
+                is_array = raw_arr > 1
+            else:
+                arr_str = str(raw_arr).strip()
+                is_array = ("," in arr_str) or (
+                    arr_str.lstrip("-").isdigit() and int(arr_str) > 1
+                )
+            struct_id = int(raw_struct) if raw_struct is not None else -1
+            existing_by_name[name] = (tid, dtype, gid)
+
+            # InoTouchPad only binds DevXml's TagsMapping companion rows to the
+            # connection's symbolic variable group (TagsTree.groupId) and
+            # top-level non-struct-instance rows (StructId <= 0).  Leave tags
+            # in unrelated user groups untouched.
+            in_symbolic_group = (not has_group) or (gid == group_id)
+            if not in_symbolic_group or struct_id > 0:
+                continue
+
+            checked_count += 1
+            is_scalar_leaf = (not is_array) and (dtype in TAG_DATA_TYPE_BY_CODE)
+            if is_scalar_leaf:
+                new_sym = new_index.symbols.get(name)
+                if new_sym is None:
+                    missing_existing.append(name)
+                else:
+                    expected_code = TAG_DATA_TYPE_CODES.get(
+                        new_sym.data_type, (-1, 0)
+                    )[0]
+                    if expected_code > 0 and dtype != expected_code:
+                        type_changed.append(
+                            {
+                                "name": name,
+                                "existing_type_code": str(dtype),
+                                "xml_data_type": new_sym.data_type,
+                                "xml_address": new_sym.address,
+                            }
+                        )
+            else:
+                if name not in new_index.symbols and not _has_container_in_new_xml(name):
+                    missing_existing.append(name)
+
+            if ensure_tag_mapping_row(
+                con, tag_id=tid, tag_name=name, group_id=gid
+            ):
+                backfilled += 1
+                if "TagsMapping" not in touched_tables:
+                    touched_tables.append("TagsMapping")
+
+    if fail_on_missing_tags and missing_existing:
+        preview = ", ".join(missing_existing[:8])
+        suffix = (
+            f", ... ({len(missing_existing)} total)"
+            if len(missing_existing) > 8
+            else ""
+        )
+        raise DevXmlError(
+            f"new symbol XML is missing {len(missing_existing)} existing HMI "
+            f"tag(s) on connection {connection.name!r}: {preview}{suffix}"
+        )
+
+    imported_tags: list[str] = []
+    seen_requested: set[str] = set()
+    for raw_symbol in symbols:
+        if not isinstance(raw_symbol, str) or not raw_symbol.strip():
+            raise DevXmlError("each entry in 'symbols' must be a non-empty string")
+        query = raw_symbol.strip()
+        if query in seen_requested:
+            continue
+        seen_requested.add(query)
+        matched = match_tag_names(new_index.symbols, query)
+        if not matched:
+            raise DevXmlError(
+                f"requested symbol {query!r} was not found in symbol XML "
+                f"{resolved_xml.name}"
+            )
+        if len(matched) > 1:
+            preview = ", ".join(matched[:8])
+            raise DevXmlError(
+                f"requested symbol {query!r} is ambiguous in {resolved_xml.name} "
+                f"({len(matched)} matches: {preview}); pass the full PLC symbol name"
+            )
+        sym = new_index.symbols[matched[0]]
+        if sym.name in existing_by_name:
+            continue
+        spec = TagSpec(
+            name=sym.name,
+            data_type=sym.data_type,
+            connection=connection.name,
+            address=sym.address,
+            length=sym.length,
+            group=group_id if group_id in tag_groups else None,
+            comment=sym.comment,
+            cycle=None,
+        )
+        tid = _insert_tag_spec_row(
+            con, spec, connection=connection, touched_tables=touched_tables
+        )
+        existing_by_name[sym.name] = (
+            tid,
+            TAG_DATA_TYPE_CODES.get(sym.data_type, (-1, 0))[0],
+            group_id,
+        )
+        imported_tags.append(sym.name)
+
+    report = DevXmlSyncReport(
+        connection_id=connection.id,
+        connection_name=connection.name,
+        driver=connection.driver,
+        target_xml_relpath=f"DevXml/{connection.id}.xml",
+        source_xml_path=str(resolved_xml),
+        xml_symbols_before=len(old_symbols),
+        xml_symbols_after=len(new_symbol_names),
+        added_in_xml=added_in_xml,
+        removed_in_xml=removed_in_xml,
+        existing_tags_checked=checked_count,
+        missing_existing_tags=tuple(missing_existing),
+        type_changed_tags=tuple(type_changed),
+        imported_tags=tuple(imported_tags),
+        backfilled_mappings=backfilled,
+    )
+    return report, touched_tables
 
 
 def _table_exists(con: Any, name: str) -> bool:
@@ -637,14 +1143,21 @@ def _table_exists(con: Any, name: str) -> bool:
 
 
 __all__ = [
+    "DEFAULT_TAG_MAPPING_ID_START",
     "DevXmlConnection",
     "DevXmlError",
     "DevXmlSymbol",
+    "DevXmlSyncReport",
     "connection_group_id",
     "connection_metadata_from_con",
     "connection_metadata_from_project",
     "connection_metadata_to_map",
     "ensure_devxml_tag",
+    "ensure_tag_mapping_row",
     "project_tag_groups_from_project",
     "resolve_devxml_tag_spec",
+    "resolve_tags_access_connection",
+    "sync_devxml_on_connection",
+    "tags_mapping_state_from_project",
+    "validate_symbol_xml",
 ]

@@ -1039,10 +1039,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "(untouched tables and untouched controls stay 100% byte-identical, verified by before/after SHA-256 audit). "
             "Supported ops: set_control_text, move_control, delete_control, rename_screen, set_connection_ip, "
             "set_tag_start_value, update_tag_address, rename_tag, bind_control_tag, "
-            "bind_screen_navigation, set_screen_bg_color. "
+            "bind_screen_navigation, set_screen_bg_color, sync_devxml. "
+            "sync_devxml imports an external PLC <Symbolconfiguration> XML into DevXml/<connId>.xml, audits existing "
+            "HMI tags against the new XML, backfills missing TagsMapping rows, optionally pre-imports symbols[], and "
+            "makes new symbols immediately bindable by subsequent bind_control_tag ops in the same batch. "
             "delete_control removes one widget row plus its ScreenScene i18n/function rows. "
             "bind_control_tag accepts optional write_tag_mode=2|3 (toggle/momentary) for BitButton and "
-            "auto-imports a missing variable from DevXml/*.xml for *TagsAccess connections."
+            "auto-imports a missing variable from DevXml/*.xml into Tags + TagsMapping for *TagsAccess connections."
         ),
         "inputSchema": {
             "type": "object",
@@ -1070,6 +1073,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                                     "bind_control_tag",
                                     "bind_screen_navigation",
                                     "set_screen_bg_color",
+                                    "sync_devxml",
                                 ],
                             },
                         },
@@ -1080,8 +1084,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "default": True,
                     "description": (
-                        "When true (default), also copy projectInfo.xml, logo.* and resource "
-                        "folders beside out_path so the output can be compiled directly; "
+                        "When true (default), also copy projectInfo.xml, version, iot.ini, alarmtable.db, "
+                        "logo.* and resource folders beside out_path so the output can be compiled directly; "
                         "pass false to publish only the .hmiproj file."
                     ),
                 },
@@ -1164,6 +1168,21 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                             "tag": {"type": "string"},
                         },
                     },
+                },
+                "devxml_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional external PLC <Symbolconfiguration> XML path to sync into "
+                        "DevXml/<connId>.xml before resolving tag bindings (allows syncing new "
+                        "PLC symbols and binding newly appended widgets in one atomic call)."
+                    ),
+                },
+                "devxml_connection": {
+                    "oneOf": [
+                        {"type": "string", "description": "Target *TagsAccess connection name."},
+                        {"type": "integer", "description": "Target *TagsAccess Connections.Id."},
+                    ],
+                    "description": "Optional target *TagsAccess connection when devxml_path is set (auto-selected if unique).",
                 },
                 "project_name": {
                     "type": "string",
@@ -1879,6 +1898,8 @@ class MCPDispatcher:
                 target=args.get("target"),
                 tag_bindings=args.get("tag_bindings"),
                 bindings=args.get("bindings"),
+                devxml_path=args.get("devxml_path"),
+                devxml_connection=args.get("devxml_connection"),
                 project_name=args.get("project_name"),
                 force=bool(args.get("force", False)),
                 acknowledge_itp_open=bool(args.get("acknowledge_itp_open", False)),
