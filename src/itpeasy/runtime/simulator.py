@@ -302,6 +302,11 @@ def _kernel32() -> Any:
     kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.SetProcessAffinityMask.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_size_t,
+    ]
+    kernel32.SetProcessAffinityMask.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
     return kernel32
@@ -862,6 +867,12 @@ class _Win32Process:
 
     def kill(self) -> None:
         self.terminate()
+
+    def set_affinity_mask(self, mask: int) -> bool:
+        """Restrict process CPU affinity (best-effort; returns True on success)."""
+        if not self._handle or int(mask) <= 0:
+            return False
+        return bool(_kernel32().SetProcessAffinityMask(self._handle, int(mask)))
 
     def _read_exit_code(self) -> int:
         kernel32 = _kernel32()
@@ -1466,6 +1477,8 @@ class CompileVerifyResult:
     error: str | None = None
     error_code: str | None = None
     itp_open: dict[str, Any] | None = None
+    attempts: int = 1
+    crash_retries: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1480,7 +1493,42 @@ class CompileVerifyResult:
             "error": self.error,
             "error_code": self.error_code,
             "itp_open": dict(self.itp_open) if self.itp_open is not None else None,
+            "attempts": int(self.attempts),
+            "crash_retries": int(self.crash_retries),
         }
+
+
+def _default_set_process_affinity(process: Any, mask: int) -> bool:
+    """Apply CPU affinity mask to a launched process when supported."""
+    setter = getattr(process, "set_affinity_mask", None)
+    if not callable(setter):
+        return False
+    try:
+        return bool(setter(int(mask)))
+    except Exception:  # noqa: BLE001 - best-effort mitigator
+        return False
+
+
+def _poll_exit_code(process: Any) -> int | None:
+    """Return the process exit code if exited, else ``None``."""
+    poll = getattr(process, "poll", None)
+    if not callable(poll):
+        return None
+    try:
+        code = poll()
+    except Exception:  # noqa: BLE001
+        return None
+    return None if code is None else int(code)
+
+
+def _format_exit_code(code: int) -> str:
+    """Format Win32 NTSTATUS/exit codes cleanly (e.g. ``0xC0000005``)."""
+    val = int(code)
+    if val < 0:
+        return f"0x{val & 0xFFFFFFFF:08X} ({val})"
+    if val >= 0x80000000:
+        return f"0x{val:08X}"
+    return str(val)
 
 
 def _discover_single_hmiproj(project_dir: Path) -> Path | None:
@@ -1560,9 +1608,12 @@ def compile_project_hidden(
     stale_script_check_seconds: float = 12.0,
     partial_output_stale_seconds: float = 20.0,
     poll_interval_s: float = 0.25,
+    single_core_affinity: bool = True,
+    max_crash_retries: int = 2,
     diagnostic_dir: str | Path | None = None,
     desktop_factory: Callable[[], Any] | None = None,
     process_launcher: Callable[[Path, Sequence[str], str | None], Any] | None = None,
+    affinity_setter: Callable[[Any, int], bool] | None = None,
     window_enumerator: Callable[
         [Any, int], list[tuple[int, str, bool, tuple[int, int, int, int] | None]]
     ] | None = None,
@@ -1580,6 +1631,13 @@ def compile_project_hidden(
     confirmation modal when present, sends ``VK_F5`` via ``PostMessageW``, and
     waits until ``obj/*.sr``, ``obj/runtime.db``, ``runtime.ini``,
     ``runtime.db`` and ``runtime.bin`` are all non-empty and stable.
+
+    By default ``single_core_affinity=True`` binds the hidden compiler process
+    to CPU 0 (``SetProcessAffinityMask(1)``) and ``max_crash_retries=2``
+    detects premature process exit (such as the vendor MSVC 2008 non-thread-safe
+    ``static QMutex`` race in ``ScreenModule.DLL`` when parallel threads compile
+    multiple ``TrendView`` screens) and retries without wiping partial ``.sr``
+    files already written to ``obj/``.
 
     A compile that reaches ``partial-output`` and then stops writing artifacts
     for ``partial_output_stale_seconds`` aborts early with a diagnostic instead
@@ -1692,6 +1750,7 @@ def compile_project_hidden(
 
     desktop_ctor = desktop_factory or HiddenDesktop
     launcher = process_launcher or _default_process_launcher
+    set_affinity = affinity_setter or _default_set_process_affinity
     enumerator = window_enumerator or _default_desktop_windows_for_pid
     send_key = key_sender or post_key
     send_click = click_sender or post_click
@@ -1699,206 +1758,292 @@ def compile_project_hidden(
     sleep = sleep_fn or time.sleep
     clock = monotonic_fn or time.monotonic
 
+    max_attempts = 1 + max(0, int(max_crash_retries))
     started = clock()
     dismissed_dialogs = 0
     diag_shot: str | None = None
     target_name = hmiproj.name.casefold()
+    attempts_run = 0
+    crash_retries = 0
 
     try:
-        with ExitStack() as stack:
-            desktop = stack.enter_context(desktop_ctor())
-            desktop_name = getattr(desktop, "qualified_name", getattr(desktop, "name", None))
-            process = launcher(exe, [str(hmiproj)], desktop_name)
-            stack.callback(_stop_process, process)
+        for attempt in range(1, max_attempts + 1):
+            attempts_run = attempt
+            crashed_exit_code: int | None = None
+            crashed_phase = ""
 
-            editor_hwnd = 0
-            dismissed_hwnds: set[int] = set()
-            win_deadline = clock() + max(1.0, float(window_timeout_s))
-            while clock() < win_deadline:
-                pid_wins = enumerator(desktop, int(process.pid))
-                for hwnd, title, enabled, _rect in pid_wins:
-                    if target_name in (title or "").casefold() and enabled:
-                        editor_hwnd = hwnd
+            with ExitStack() as stack:
+                desktop = stack.enter_context(desktop_ctor())
+                desktop_name = getattr(
+                    desktop, "qualified_name", getattr(desktop, "name", None)
+                )
+                process = launcher(exe, [str(hmiproj)], desktop_name)
+                stack.callback(_stop_process, process)
+                if single_core_affinity:
+                    set_affinity(process, 1)
+
+                editor_hwnd = 0
+                dismissed_hwnds: set[int] = set()
+                win_deadline = clock() + max(1.0, float(window_timeout_s))
+                while clock() < win_deadline:
+                    crashed_exit_code = _poll_exit_code(process)
+                    if crashed_exit_code is not None:
+                        crashed_phase = "window-ready"
                         break
-                if editor_hwnd:
-                    break
-                main_disabled = any(
-                    "inotouchpad" in (title or "").casefold() and not enabled
-                    for _h, title, enabled, _r in pid_wins
-                )
-                if main_disabled:
-                    for hwnd, _title, enabled, rect in pid_wins:
-                        if not enabled or hwnd in dismissed_hwnds or rect is None:
-                            continue
-                        rw = rect[2] - rect[0]
-                        rh = rect[3] - rect[1]
-                        if 200 <= rw <= 900 and 120 <= rh <= 600:
-                            send_key(hwnd, VK_RETURN)
-                            sleep(0.2)
-                            send_click(hwnd, max(10, rw - 104), max(10, rh - 26))
-                            dismissed_hwnds.add(hwnd)
-                            dismissed_dialogs += 1
-                sleep(max(0.05, float(poll_interval_s)))
+                    pid_wins = enumerator(desktop, int(process.pid))
+                    for hwnd, title, enabled, _rect in pid_wins:
+                        if target_name in (title or "").casefold() and enabled:
+                            editor_hwnd = hwnd
+                            break
+                    if editor_hwnd:
+                        break
+                    main_disabled = any(
+                        "inotouchpad" in (title or "").casefold() and not enabled
+                        for _h, title, enabled, _r in pid_wins
+                    )
+                    if main_disabled:
+                        for hwnd, _title, enabled, rect in pid_wins:
+                            if not enabled or hwnd in dismissed_hwnds or rect is None:
+                                continue
+                            rw = rect[2] - rect[0]
+                            rh = rect[3] - rect[1]
+                            if 200 <= rw <= 900 and 120 <= rh <= 600:
+                                send_key(hwnd, VK_RETURN)
+                                sleep(0.2)
+                                send_click(hwnd, max(10, rw - 104), max(10, rh - 26))
+                                dismissed_hwnds.add(hwnd)
+                                dismissed_dialogs += 1
+                    sleep(max(0.05, float(poll_interval_s)))
 
-            if not editor_hwnd:
-                return CompileVerifyResult(
-                    status="failed",
-                    project_path=str(hmiproj),
-                    project_dir=str(root),
-                    artifacts=inspect_compile_artifacts(root).to_dict(),
-                    elapsed_s=clock() - started,
-                    dismissed_dialogs=dismissed_dialogs,
-                    error=(
-                        f"InoTouchPad editor window for {hmiproj.name!r} did not become ready "
-                        f"within {window_timeout_s:g}s"
-                    ),
-                )
-
-            sleep(min(0.5, max(0.0, float(poll_interval_s) * 3.0)))
-            if not send_key(editor_hwnd, VK_F5):
-                return CompileVerifyResult(
-                    status="failed",
-                    project_path=str(hmiproj),
-                    project_dir=str(root),
-                    artifacts=inspect_compile_artifacts(root).to_dict(),
-                    elapsed_s=clock() - started,
-                    dismissed_dialogs=dismissed_dialogs,
-                    error="failed to send F5 compile shortcut to hidden InoTouchPad window",
-                )
-
-            comp_deadline = clock() + max(2.0, float(compile_timeout_s))
-            last_snap: tuple[tuple[str, int, int], ...] | None = None
-            stable_since: float | None = None
-            changed_at = clock()
-            checked_script_key: tuple[int, int] | None = None
-            while clock() < comp_deadline:
-                status = inspect_compile_artifacts(root)
-                snap = _compile_artifact_snapshot(root)
-                now = clock()
-                if snap != last_snap:
-                    last_snap = snap
-                    changed_at = now
-                    stable_since = now if status.complete else None
-                    checked_script_key = None
-                if status.complete:
-                    if stable_since is None:
-                        stable_since = now
-                    if now - stable_since >= max(0.0, float(stable_seconds)):
-                        script_audit = audit_compiled_user_scripts(root)
-                        if not script_audit.ok:
-                            return CompileVerifyResult(
-                                status="failed",
-                                project_path=str(hmiproj),
-                                project_dir=str(root),
-                                artifacts=status.to_dict(),
-                                elapsed_s=now - started,
-                                dismissed_dialogs=dismissed_dialogs,
-                                script_audit=script_audit.to_dict(),
-                                error=(
-                                    "vendor compiled obj/images/UserScripts.js failed script audit: "
-                                    + script_audit.issue_summary()
-                                ),
-                            )
-                        return CompileVerifyResult(
-                            status="compiled",
-                            project_path=str(hmiproj),
-                            project_dir=str(root),
-                            artifacts=status.to_dict(),
-                            elapsed_s=now - started,
-                            dismissed_dialogs=dismissed_dialogs,
-                            script_audit=script_audit.to_dict(),
-                        )
-                elif (
-                    stale_script_check_seconds > 0
-                    and status.stage in {"compiled-objects-only", "resource-pack-incomplete"}
-                    and now - changed_at >= float(stale_script_check_seconds)
-                ):
-                    us_path = root / "obj" / "images" / "UserScripts.js"
-                    try:
-                        st = us_path.stat()
-                        skey: tuple[int, int] | None = (int(st.st_size), int(st.st_mtime_ns))
-                    except OSError:
-                        skey = None
-                    if skey is not None and skey != checked_script_key:
-                        checked_script_key = skey
-                        script_audit = audit_compiled_user_scripts(root)
-                        if not script_audit.ok:
-                            return CompileVerifyResult(
-                                status="failed",
-                                project_path=str(hmiproj),
-                                project_dir=str(root),
-                                artifacts=status.to_dict(),
-                                elapsed_s=now - started,
-                                dismissed_dialogs=dismissed_dialogs,
-                                script_audit=script_audit.to_dict(),
-                                error=(
-                                    f"compile fast-failed after {now - changed_at:.1f}s quiet "
-                                    f"(stage={status.stage}): obj/images/UserScripts.js has "
-                                    + script_audit.issue_summary()
-                                ),
-                            )
-                elif (
-                    partial_output_stale_seconds > 0
-                    and status.stage == "partial-output"
-                    and now - changed_at >= float(partial_output_stale_seconds)
-                ):
-                    # The vendor wrote some objects but then stopped before the
-                    # runtime bundle.  A complete compile keeps changing the
-                    # artifact snapshot; this quiet window means it is stuck
-                    # (typically a .hmiproj-only output directory, a competing
-                    # ITP instance, or an unanswered save dialog).
-                    if diagnostic_dir is not None:
-                        try:
-                            w, h, rgb = capturer(editor_hwnd)
-                            if w > 10 and h > 10:
-                                diag_path = Path(diagnostic_dir) / "compile_diagnostic.png"
-                                diag_shot = str(save_rgb_png(diag_path, w, h, rgb))
-                        except Exception:
-                            diag_shot = None
+                if crashed_exit_code is None and not editor_hwnd:
                     return CompileVerifyResult(
                         status="failed",
                         project_path=str(hmiproj),
                         project_dir=str(root),
-                        artifacts=status.to_dict(),
-                        elapsed_s=now - started,
+                        artifacts=inspect_compile_artifacts(root).to_dict(),
+                        elapsed_s=clock() - started,
                         dismissed_dialogs=dismissed_dialogs,
-                        diagnostic_screenshot=diag_shot,
+                        attempts=attempts_run,
+                        crash_retries=crash_retries,
                         error=(
-                            f"compile fast-failed after {now - changed_at:.1f}s quiet "
-                            f"(stage={status.stage}): no artifact changed before the "
-                            f"runtime bundle was complete (missing={list(status.missing)}); "
-                            "check that the project directory has fonts/images/plugins/logo.* "
-                            "and that InoTouchPad is not blocked by another instance or a "
-                            "save dialog"
+                            f"InoTouchPad editor window for {hmiproj.name!r} did not become ready "
+                            f"within {window_timeout_s:g}s"
                         ),
                     )
-                sleep(max(0.05, float(poll_interval_s)))
 
-            # Timed out without complete runtime bundle -> grab diagnostic screenshot of editor.
-            if diagnostic_dir is not None:
-                try:
-                    w, h, rgb = capturer(editor_hwnd)
-                    if w > 10 and h > 10:
-                        diag_path = Path(diagnostic_dir) / "compile_diagnostic.png"
-                        diag_shot = str(save_rgb_png(diag_path, w, h, rgb))
-                except Exception:
-                    diag_shot = None
+                if crashed_exit_code is None:
+                    sleep(min(0.5, max(0.0, float(poll_interval_s) * 3.0)))
+                    crashed_exit_code = _poll_exit_code(process)
+                    if crashed_exit_code is not None:
+                        crashed_phase = "pre-compile"
+
+                if crashed_exit_code is None and not send_key(editor_hwnd, VK_F5):
+                    crashed_exit_code = _poll_exit_code(process)
+                    if crashed_exit_code is not None:
+                        crashed_phase = "pre-compile"
+                    else:
+                        return CompileVerifyResult(
+                            status="failed",
+                            project_path=str(hmiproj),
+                            project_dir=str(root),
+                            artifacts=inspect_compile_artifacts(root).to_dict(),
+                            elapsed_s=clock() - started,
+                            dismissed_dialogs=dismissed_dialogs,
+                            attempts=attempts_run,
+                            crash_retries=crash_retries,
+                            error="failed to send F5 compile shortcut to hidden InoTouchPad window",
+                        )
+
+                if crashed_exit_code is None:
+                    comp_deadline = clock() + max(2.0, float(compile_timeout_s))
+                    last_snap: tuple[tuple[str, int, int], ...] | None = None
+                    stable_since: float | None = None
+                    changed_at = clock()
+                    checked_script_key: tuple[int, int] | None = None
+                    while clock() < comp_deadline:
+                        status = inspect_compile_artifacts(root)
+                        snap = _compile_artifact_snapshot(root)
+                        now = clock()
+                        if snap != last_snap:
+                            last_snap = snap
+                            changed_at = now
+                            stable_since = now if status.complete else None
+                            checked_script_key = None
+                        exit_code = _poll_exit_code(process)
+                        if status.complete:
+                            if stable_since is None:
+                                stable_since = now
+                            if (
+                                exit_code is not None
+                                or now - stable_since >= max(0.0, float(stable_seconds))
+                            ):
+                                script_audit = audit_compiled_user_scripts(root)
+                                if not script_audit.ok:
+                                    return CompileVerifyResult(
+                                        status="failed",
+                                        project_path=str(hmiproj),
+                                        project_dir=str(root),
+                                        artifacts=status.to_dict(),
+                                        elapsed_s=now - started,
+                                        dismissed_dialogs=dismissed_dialogs,
+                                        script_audit=script_audit.to_dict(),
+                                        attempts=attempts_run,
+                                        crash_retries=crash_retries,
+                                        error=(
+                                            "vendor compiled obj/images/UserScripts.js failed script audit: "
+                                            + script_audit.issue_summary()
+                                        ),
+                                    )
+                                return CompileVerifyResult(
+                                    status="compiled",
+                                    project_path=str(hmiproj),
+                                    project_dir=str(root),
+                                    artifacts=status.to_dict(),
+                                    elapsed_s=now - started,
+                                    dismissed_dialogs=dismissed_dialogs,
+                                    script_audit=script_audit.to_dict(),
+                                    attempts=attempts_run,
+                                    crash_retries=crash_retries,
+                                )
+                        elif exit_code is not None:
+                            crashed_exit_code = exit_code
+                            crashed_phase = status.stage
+                            break
+                        elif (
+                            stale_script_check_seconds > 0
+                            and status.stage
+                            in {"compiled-objects-only", "resource-pack-incomplete"}
+                            and now - changed_at >= float(stale_script_check_seconds)
+                        ):
+                            us_path = root / "obj" / "images" / "UserScripts.js"
+                            try:
+                                st = us_path.stat()
+                                skey: tuple[int, int] | None = (
+                                    int(st.st_size),
+                                    int(st.st_mtime_ns),
+                                )
+                            except OSError:
+                                skey = None
+                            if skey is not None and skey != checked_script_key:
+                                checked_script_key = skey
+                                script_audit = audit_compiled_user_scripts(root)
+                                if not script_audit.ok:
+                                    return CompileVerifyResult(
+                                        status="failed",
+                                        project_path=str(hmiproj),
+                                        project_dir=str(root),
+                                        artifacts=status.to_dict(),
+                                        elapsed_s=now - started,
+                                        dismissed_dialogs=dismissed_dialogs,
+                                        script_audit=script_audit.to_dict(),
+                                        attempts=attempts_run,
+                                        crash_retries=crash_retries,
+                                        error=(
+                                            f"compile fast-failed after {now - changed_at:.1f}s quiet "
+                                            f"(stage={status.stage}): obj/images/UserScripts.js has "
+                                            + script_audit.issue_summary()
+                                        ),
+                                    )
+                        elif (
+                            partial_output_stale_seconds > 0
+                            and status.stage == "partial-output"
+                            and now - changed_at >= float(partial_output_stale_seconds)
+                        ):
+                            # The vendor wrote some objects but then stopped before the
+                            # runtime bundle.  A complete compile keeps changing the
+                            # artifact snapshot; this quiet window means it is stuck
+                            # (typically a .hmiproj-only output directory, a competing
+                            # ITP instance, or an unanswered save dialog).
+                            if diagnostic_dir is not None:
+                                try:
+                                    w, h, rgb = capturer(editor_hwnd)
+                                    if w > 10 and h > 10:
+                                        diag_path = (
+                                            Path(diagnostic_dir)
+                                            / "compile_diagnostic.png"
+                                        )
+                                        diag_shot = str(save_rgb_png(diag_path, w, h, rgb))
+                                except Exception:
+                                    diag_shot = None
+                            return CompileVerifyResult(
+                                status="failed",
+                                project_path=str(hmiproj),
+                                project_dir=str(root),
+                                artifacts=status.to_dict(),
+                                elapsed_s=now - started,
+                                dismissed_dialogs=dismissed_dialogs,
+                                diagnostic_screenshot=diag_shot,
+                                attempts=attempts_run,
+                                crash_retries=crash_retries,
+                                error=(
+                                    f"compile fast-failed after {now - changed_at:.1f}s quiet "
+                                    f"(stage={status.stage}): no artifact changed before the "
+                                    f"runtime bundle was complete (missing={list(status.missing)}); "
+                                    "check that the project directory has fonts/images/plugins/logo.* "
+                                    "and that InoTouchPad is not blocked by another instance or a "
+                                    "save dialog"
+                                ),
+                            )
+                        sleep(max(0.05, float(poll_interval_s)))
+
+                    if crashed_exit_code is None:
+                        # Timed out without complete runtime bundle -> grab diagnostic screenshot.
+                        if diagnostic_dir is not None:
+                            try:
+                                w, h, rgb = capturer(editor_hwnd)
+                                if w > 10 and h > 10:
+                                    diag_path = (
+                                        Path(diagnostic_dir) / "compile_diagnostic.png"
+                                    )
+                                    diag_shot = str(save_rgb_png(diag_path, w, h, rgb))
+                            except Exception:
+                                diag_shot = None
+
+                        final_status = inspect_compile_artifacts(root)
+                        final_audit = audit_compiled_user_scripts(root)
+                        err_detail = (
+                            f"compile did not produce a complete runtime bundle within "
+                            f"{compile_timeout_s:g}s (stage={final_status.stage}, "
+                            f"missing={list(final_status.missing)})"
+                        )
+                        if final_status.resource_missing:
+                            err_detail += (
+                                "; resources not packed in runtime.bin: "
+                                + ", ".join(final_status.resource_missing)
+                            )
+                        if final_status.runtime_bin_parse_error:
+                            err_detail += (
+                                "; runtime.bin parse: "
+                                + final_status.runtime_bin_parse_error
+                            )
+                        if not final_audit.ok:
+                            err_detail += (
+                                "; UserScripts.js defects: "
+                                + final_audit.issue_summary()
+                            )
+                        return CompileVerifyResult(
+                            status="failed",
+                            project_path=str(hmiproj),
+                            project_dir=str(root),
+                            artifacts=final_status.to_dict(),
+                            elapsed_s=clock() - started,
+                            dismissed_dialogs=dismissed_dialogs,
+                            diagnostic_screenshot=diag_shot,
+                            script_audit=final_audit.to_dict(),
+                            attempts=attempts_run,
+                            crash_retries=crash_retries,
+                            error=err_detail,
+                        )
+
+            # Premature process exit (e.g. vendor 0xC0000005 race crash): retry
+            # on a fresh HiddenDesktop while preserving partial obj/*.sr files.
+            if attempt < max_attempts:
+                crash_retries += 1
+                sleep(min(0.5, max(0.05, float(poll_interval_s))))
+                continue
 
             final_status = inspect_compile_artifacts(root)
-            final_audit = audit_compiled_user_scripts(root)
-            err_detail = (
-                f"compile did not produce a complete runtime bundle within "
-                f"{compile_timeout_s:g}s (stage={final_status.stage}, "
-                f"missing={list(final_status.missing)})"
-            )
-            if final_status.resource_missing:
-                err_detail += "; resources not packed in runtime.bin: " + ", ".join(
-                    final_status.resource_missing
-                )
-            if final_status.runtime_bin_parse_error:
-                err_detail += "; runtime.bin parse: " + final_status.runtime_bin_parse_error
-            if not final_audit.ok:
-                err_detail += "; UserScripts.js defects: " + final_audit.issue_summary()
+            code_text = _format_exit_code(crashed_exit_code)
             return CompileVerifyResult(
                 status="failed",
                 project_path=str(hmiproj),
@@ -1907,8 +2052,14 @@ def compile_project_hidden(
                 elapsed_s=clock() - started,
                 dismissed_dialogs=dismissed_dialogs,
                 diagnostic_screenshot=diag_shot,
-                script_audit=final_audit.to_dict(),
-                error=err_detail,
+                attempts=attempts_run,
+                crash_retries=crash_retries,
+                error=(
+                    f"InoTouchPad.exe exited unexpectedly with code {code_text} "
+                    f"during hidden compile (phase={crashed_phase}, "
+                    f"stage={final_status.stage}, missing={list(final_status.missing)}) "
+                    f"after {attempts_run} attempt(s)"
+                ),
             )
     except SimulatorError as exc:
         err_msg = str(exc)
@@ -1923,6 +2074,8 @@ def compile_project_hidden(
         elapsed_s=clock() - started,
         dismissed_dialogs=dismissed_dialogs,
         diagnostic_screenshot=diag_shot,
+        attempts=max(1, attempts_run),
+        crash_retries=crash_retries,
         error=err_msg,
     )
 

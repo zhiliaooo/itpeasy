@@ -1453,5 +1453,282 @@ class TestVerifyItpSingleInstance(unittest.TestCase):
             )
 
 
+class TestCompileAffinityAndCrashRetry(unittest.TestCase):
+    """Single-core affinity & premature-crash auto-retry in hidden compile."""
+
+    def _workspace(self, tmp: str) -> tuple[Path, Path]:
+        root = Path(tmp) / "proj"
+        root.mkdir()
+        (root / "demo.hmiproj").write_bytes(b"stub")
+        vendor = Path(tmp) / "vendor"
+        vendor.mkdir()
+        fake_exe = vendor / "InoTouchPad.exe"
+        fake_exe.write_bytes(b"MZ")
+        return root, fake_exe
+
+    def _ready_enum(self):
+        return lambda _desk, _pid: [
+            (
+                1001,
+                "C:/proj/demo.hmiproj-IT7070E(800x480)",
+                True,
+                (0, 0, 1200, 800),
+            )
+        ]
+
+    def test_single_core_affinity_applied_by_default_and_opt_out(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, fake_exe = self._workspace(tmp)
+            applied: list[tuple[int, int]] = []
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    _prepare_compiled_project(root)
+                return True
+
+            res_default = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                stable_seconds=0.0,
+                poll_interval_s=0.1,
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda _e, _a, _d: _FakeProcess(pid=1111),
+                affinity_setter=lambda proc, mask: (applied.append((proc.pid, mask)) or True),
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _p: [],
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_default.status, "compiled", msg=res_default.error)
+            self.assertEqual(applied, [(1111, 1)])
+            self.assertEqual(res_default.attempts, 1)
+            self.assertEqual(res_default.crash_retries, 0)
+
+            applied.clear()
+            res_disabled = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                stable_seconds=0.0,
+                poll_interval_s=0.1,
+                single_core_affinity=False,
+                desktop_factory=_FakeDesktop,
+                process_launcher=lambda _e, _a, _d: _FakeProcess(pid=2222),
+                affinity_setter=lambda proc, mask: (applied.append((proc.pid, mask)) or True),
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _p: [],
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_disabled.status, "compiled", msg=res_disabled.error)
+            self.assertEqual(applied, [])
+
+    def test_mid_compile_crash_retries_immediately_and_preserves_partial_sr(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        class _CrashingProcess(_FakeProcess):
+            def __init__(self, pid: int) -> None:
+                super().__init__(pid=pid)
+                self.exit_code: int | None = None
+
+            def poll(self) -> int | None:
+                if self.exit_code is not None:
+                    return self.exit_code
+                return super().poll()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, fake_exe = self._workspace(tmp)
+            clock = _FakeClock()
+            desktops: list[_FakeDesktop] = []
+            procs: list[_CrashingProcess] = []
+            partial_seen_on_retry = {"kept": False}
+
+            def _make_desktop() -> _FakeDesktop:
+                desk = _FakeDesktop()
+                desktops.append(desk)
+                return desk
+
+            def _launch(_exe: Path, _argv: list[str], _desk: str | None) -> _CrashingProcess:
+                proc = _CrashingProcess(pid=5000 + len(procs))
+                procs.append(proc)
+                return proc
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk != VK_F5:
+                    return True
+                if len(procs) == 1:
+                    # 首次编译写出部分 .sr 后即刻以 0xC0000005 闪退
+                    _write_nonempty(root / "obj" / "partial_before_crash.sr", b"sr1")
+                    procs[-1].exit_code = 0xC0000005
+                else:
+                    # 重试不得清空前一次已落盘的 .sr
+                    partial_seen_on_retry["kept"] = (
+                        root / "obj" / "partial_before_crash.sr"
+                    ).is_file()
+                    _prepare_compiled_project(root)
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=45.0,
+                compile_timeout_s=90.0,
+                stable_seconds=0.0,
+                stale_script_check_seconds=12.0,
+                partial_output_stale_seconds=20.0,
+                poll_interval_s=0.25,
+                max_crash_retries=2,
+                desktop_factory=_make_desktop,
+                process_launcher=_launch,
+                affinity_setter=lambda _p, _m: True,
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _p: [],
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertEqual(res.attempts, 2)
+            self.assertEqual(res.crash_retries, 1)
+            self.assertEqual(len(procs), 2)
+            self.assertTrue(partial_seen_on_retry["kept"])
+            self.assertTrue(all(d.exited for d in desktops))
+            # 必须秒级检测崩溃并重试，而不是等满 20s partial-output 静止门限
+            self.assertLess(res.elapsed_s, 5.0)
+            payload = res.to_dict()
+            self.assertEqual(payload["attempts"], 2)
+            self.assertEqual(payload["crash_retries"], 1)
+
+    def test_exhausted_crash_retries_reports_hex_exit_code_fast(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        class _AlwaysCrashProcess(_FakeProcess):
+            def __init__(self, pid: int) -> None:
+                super().__init__(pid=pid)
+                self.exit_code: int | None = None
+
+            def poll(self) -> int | None:
+                if self.exit_code is not None:
+                    return self.exit_code
+                return super().poll()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, fake_exe = self._workspace(tmp)
+            clock = _FakeClock()
+            procs: list[_AlwaysCrashProcess] = []
+
+            def _launch(_exe: Path, _argv: list[str], _desk: str | None):
+                proc = _AlwaysCrashProcess(pid=6000 + len(procs))
+                procs.append(proc)
+                return proc
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    _write_nonempty(root / "obj" / "s1.sr", b"sr")
+                    procs[-1].exit_code = 0xC0000005
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=45.0,
+                compile_timeout_s=90.0,
+                stable_seconds=0.0,
+                partial_output_stale_seconds=20.0,
+                poll_interval_s=0.25,
+                max_crash_retries=1,
+                desktop_factory=_FakeDesktop,
+                process_launcher=_launch,
+                affinity_setter=lambda _p, _m: True,
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _p: [],
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "failed")
+            self.assertEqual(res.attempts, 2)
+            self.assertEqual(res.crash_retries, 1)
+            self.assertIn("0xC0000005", res.error or "")
+            self.assertIn("2 attempt(s)", res.error or "")
+            self.assertLess(res.elapsed_s, 5.0)
+
+    def test_crash_before_window_ready_retries_without_burning_window_timeout(self) -> None:
+        from itpeasy.runtime.simulator import VK_F5, compile_project_hidden
+
+        class _StartupCrashProcess(_FakeProcess):
+            def __init__(self, pid: int, immediate_exit: int | None) -> None:
+                super().__init__(pid=pid)
+                self._immediate = immediate_exit
+
+            def poll(self) -> int | None:
+                if self._immediate is not None:
+                    return self._immediate
+                return super().poll()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, fake_exe = self._workspace(tmp)
+            clock = _FakeClock()
+            launches = {"count": 0}
+
+            def _launch(_exe: Path, _argv: list[str], _desk: str | None):
+                launches["count"] += 1
+                code = 0xC0000005 if launches["count"] == 1 else None
+                return _StartupCrashProcess(pid=7000 + launches["count"], immediate_exit=code)
+
+            def _send_key(_hwnd: int, vk: int) -> bool:
+                if vk == VK_F5:
+                    _prepare_compiled_project(root)
+                return True
+
+            res = compile_project_hidden(
+                root,
+                editor_exe=fake_exe,
+                clean_existing=True,
+                window_timeout_s=45.0,
+                compile_timeout_s=90.0,
+                stable_seconds=0.0,
+                poll_interval_s=0.25,
+                max_crash_retries=2,
+                desktop_factory=_FakeDesktop,
+                process_launcher=_launch,
+                affinity_setter=lambda _p, _m: True,
+                window_enumerator=self._ready_enum(),
+                key_sender=_send_key,
+                click_sender=lambda *_args: True,
+                project_window_finder=lambda _p: [],
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock,
+            )
+
+            self.assertEqual(res.status, "compiled", msg=res.error)
+            self.assertEqual(res.attempts, 2)
+            self.assertEqual(res.crash_retries, 1)
+            self.assertLess(res.elapsed_s, 5.0)
+
+    def test_win32_process_set_affinity_mask_calls_kernel32(self) -> None:
+        from itpeasy.runtime.simulator import _Win32Process
+
+        fake_kernel = SimpleNamespace(
+            SetProcessAffinityMask=mock.Mock(return_value=1),
+        )
+        proc = _Win32Process(pid=1234, handle=0x1234, argv=["InoTouchPad.exe"])
+        with mock.patch("itpeasy.runtime.simulator._kernel32", return_value=fake_kernel):
+            self.assertTrue(proc.set_affinity_mask(1))
+            self.assertFalse(proc.set_affinity_mask(0))
+        fake_kernel.SetProcessAffinityMask.assert_called_once_with(0x1234, 1)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

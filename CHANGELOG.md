@@ -2,6 +2,13 @@
 
 本文档记录 `itpeasy` 每个版本的重要变更。
 
+## [0.7.12] - 2026-12-28
+
+### 隐藏编译单核亲和性抑制原厂竞态闪退与进程闪退自动重试
+- **隐藏编译默认绑定单核亲和性**（`runtime/simulator.py`）：在 `_kernel32()` 补充 64 位安全的 `SetProcessAffinityMask` 绑定与 `_Win32Process.set_affinity_mask`，`compile_project_hidden` 新增 `single_core_affinity=True`（默认开启），启动隐藏 `InoTouchPad.exe` 后自动绑定 CPU 0，抑制汇川 ITP（VC2008 / `msvcr90.dll`）在多线程编译多个 `TrendView` 画面时因 `ScreenModule.DLL+0x42c929` 局部 `static QMutex` 非线程安全初始化引发的 `0xC0000005`（`QtCore4.dll+0xb81e`）闪退。
+- **进程异常退出秒检与自动重试**（`runtime/simulator.py`）：`compile_project_hidden` 新增 `max_crash_retries=2`，在窗口等待、发送 `F5` 前及编译轮询期间持续检测 `process.poll()`；进程提前闪退时立刻中止等待（不再等满静止门限或超时）并在新 `HiddenDesktop` 上重试，重试保留前一次已落盘的部分 `obj/*.sr`；重试耗尽时返回格式化十六进制退出码（如 `0xC0000005`），`CompileVerifyResult` 新增 `attempts` 与 `crash_retries` 字段。
+- **回归测试**（`tests/test_simulator.py`）：新增 `TestCompileAffinityAndCrashRetry` 5 项单测，覆盖单核亲和性默认开启/关闭、编译中途 `0xC0000005` 闪退秒检重试并保留部分 `.sr`、重试耗尽报错格式、窗口就绪前闪退重试与 `_Win32Process.set_affinity_mask` Win32 调用。
+
 ## [0.7.11] - 2026-12-27
 
 ### PLC `<Symbolconfiguration>` XML 同步闭环、`TagsMapping` 写入与编译侧车修复
